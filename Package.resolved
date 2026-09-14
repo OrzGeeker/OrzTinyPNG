@@ -42,8 +42,8 @@
         "repositoryURL": "https://github.com/apple/swift-nio.git",
         "state": {
           "branch": null,
-          "revision": "359c461e5561d22c6334828806cc25d759ca7aa6",
-          "version": "2.65.0"
+          "revision": "a931f2c1de8dd49381ce3bf2e279d033f68d8865",
+          "version": "2.102.0"
         }
       },
       {
@@ -51,8 +51,8 @@
         "repositoryURL": "https://github.com/apple/swift-system.git",
         "state": {
           "branch": null,
-          "revision": "f9266c85189c2751589a50ea5aec72799797e471",
-          "version": "1.3.0"
+          "revision": "869129b7bf4ecc57b97d0193ad29690ca2134750",
+          "version": "1.8.1"
         }
       }
     ]
