@@ -16,11 +16,11 @@ python3 -m pip install --upgrade OrzTinyPNG
 ```
 
 The package has **no runtime dependency** outside the Python standard library
-(`>= 3.8`).
+(`>= 3.9`).
 
 The wheel is pure Python (`py3-none-any`), so the same package works on macOS,
 Linux and Windows. CI runs the test suite on all three operating systems with
-CPython 3.8 – 3.13. On Windows the installer also registers `tiny.exe`, so the
+CPython 3.9 – 3.13. On Windows the installer also registers `tiny.exe`, so the
 commands below work unchanged (prefix them with `py -m` if `tiny` is not on
 `PATH`, e.g. `py -m orztinypng photo.jpg`).
 

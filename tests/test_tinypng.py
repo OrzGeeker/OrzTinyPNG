@@ -395,6 +395,7 @@ def test_compress_file_with_output_does_not_touch_source(monkeypatch, tmp_path):
     assert dst.read_bytes() == b"b" * 500
 
 
+@pytest.mark.skipif(os.name != "posix", reason="file modes are POSIX specific")
 def test_compress_file_preserves_file_mode(monkeypatch, tmp_path):
     install(
         monkeypatch,
@@ -409,6 +410,7 @@ def test_compress_file_preserves_file_mode(monkeypatch, tmp_path):
     assert os.stat(src).st_mode & 0o777 == 0o640
 
 
+@pytest.mark.skipif(os.name != "posix", reason="umask is POSIX specific")
 def test_compress_file_uses_umask_for_new_files(monkeypatch, tmp_path):
     install(
         monkeypatch,
@@ -431,6 +433,7 @@ def test_target_mode_without_umask_support(monkeypatch, tmp_path):
     assert tinypng._target_mode(str(tmp_path / "new.png")) == 0o666
 
 
+@pytest.mark.skipif(os.name != "posix", reason="file modes are POSIX specific")
 def test_target_mode_keeps_existing_mode(tmp_path):
     existing = tmp_path / "existing.png"
     existing.write_bytes(b"x")

@@ -248,7 +248,8 @@ def test_module_entry_point_prints_help():
     completed = subprocess.run(
         [sys.executable, "-m", "orztinypng", "--help"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
     )
 
     assert completed.returncode == 0
