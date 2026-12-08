@@ -1,14 +1,35 @@
-DEST := /usr/local/bin/tiny
+PYTHON ?= python3
+VENV := .venv
+BIN := $(VENV)/bin
 
-build:
-	swift build --disable-sandbox --configuration release
+.DEFAULT_GOAL := help
 
-install: build
-	sudo mv .build/release/tiny ${DEST}
-	sudo chmod 755 ${DEST}
-	
-uninstall:
-	sudo rm ${DEST}
-	
+.PHONY: help env test build publish clean
+
+help:
+	@echo "make env      - 创建 .venv 并安装开发依赖"
+	@echo "make test     - 运行单元测试"
+	@echo "make build    - 构建 sdist/wheel 到 dist/"
+	@echo "make publish  - 构建并上传到 PyPI (需要 TWINE_* 凭据)"
+	@echo "make clean    - 清理构建产物"
+
+$(BIN)/python:
+	$(PYTHON) -m venv $(VENV)
+	$(BIN)/python -m pip install -U pip
+
+env: $(BIN)/python
+	$(BIN)/python -m pip install -e ".[dev]"
+
+test: env
+	$(BIN)/python -m pytest
+
+build: env
+	rm -rf dist build
+	$(BIN)/python -m build
+
+publish: build
+	$(BIN)/python -m twine upload dist/*
+
 clean:
-	rm -rf .build
+	rm -rf dist build .pytest_cache *.egg-info
+	find . -name '__pycache__' -type d -prune -exec rm -rf {} +

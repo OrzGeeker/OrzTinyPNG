@@ -1,0 +1,16 @@
+version: 2
+# The Swift edition was retired in 0.1.0, so there is no `swift` ecosystem
+# entry any more. Python dependencies and the CI actions are kept up to date.
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
