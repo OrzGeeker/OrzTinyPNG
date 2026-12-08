@@ -11,6 +11,7 @@ from .tinypng import (
     ConnectionError,
     Output,
     Result,
+    ResizeSpec,
     ServerError,
     Source,
     TinyPNG,
@@ -18,7 +19,7 @@ from .tinypng import (
     is_supported_image,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.0.6"
 
 __all__ = [
     "API_HOST",
@@ -29,6 +30,7 @@ __all__ = [
     "ConnectionError",
     "Output",
     "Result",
+    "ResizeSpec",
     "ServerError",
     "Source",
     "TinyPNG",

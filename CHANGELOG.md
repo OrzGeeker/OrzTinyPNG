@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0
+## 0.0.6
 
 The project now ships a single Python implementation. The Swift edition
 (SwiftPM + Homebrew) is retired; `Package.swift`, `Package.resolved`,
@@ -16,6 +16,16 @@ remain in the git history) and the `orztinypng` formula was dropped from the
 - `-k/--app-key` (alias `--app_key`) and the `TINIFY_API_KEY` environment
   variable. A built-in key is still the last fallback.
 - Several paths per invocation.
+- `-r/--resize METHOD:SPEC`: TinyPNG resize after compression
+  (`fit:1920x1080`, `cover:800x600`, `thumb:800x600`, `scale:512`,
+  `scale:x512`).
+- `-j/--jobs N`: process several images concurrently (default 4).
+- `--dry-run`: list the planned work without calling the API.
+- `--retry N`: retry failed images (default 1 extra round).
+- `--resume` with `--state PATH`: skip files already written by a previous run,
+  so an interrupted batch can be continued.
+- A summary line per run: images done, total size before/after, bytes and
+  percentage saved, failures/skips and the number of API compressions used.
 - WebP support, so the supported formats are `png`, `jpg`, `jpeg` and `webp`
   (case insensitive).
 - Per-image output with sizes and delta:
@@ -33,7 +43,10 @@ remain in the git history) and the `orztinypng` formula was dropped from the
 
 - Default behaviour (no `--number`) repeats compression until the image stops
   shrinking, and now re-submits the **compressed** bytes instead of the
-  original file.
+  original file. A pass that does not improve the result is neither downloaded
+  nor written, so a bigger file is never produced and one download per image is
+  saved. `--number` is now a cap that also stops early when a pass stops
+  helping, which avoids pointless API quota usage.
 - The destination is written through a temporary file and `os.replace`, keeping
   the permissions of the replaced file, so an interrupted download can never
   truncate the original image.

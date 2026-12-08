@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
-from typing import List, Optional
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 
 from . import __version__
-from .tinypng import TinyPNG, TinyPNGError, is_supported_image
+from .tinypng import (
+    ResizeSpec,
+    TinyPNG,
+    TinyPNGError,
+    is_supported_image,
+)
 
 FILE_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB", "BB")
+
+DEFAULT_JOBS = 4
+DEFAULT_STATE_FILE = ".orztinypng-state.json"
+RESIZE_METHODS = ("fit", "cover", "thumb", "scale")
 
 EPILOG = """\
 EXAMPLES
@@ -34,7 +47,20 @@ EXAMPLES
 
        $ tiny a.png b.jpg -n 3
 
-  6. use your own API key (https://tinypng.com/developers)
+  6. compress and resize afterwards (TinyPNG resize operation)
+
+       $ tiny photos/ -o out/ --resize fit:1920x1080
+       $ tiny logo.png --resize scale:512
+
+  7. only show what would be done, without calling the API
+
+       $ tiny photos/ -o out/ --dry-run
+
+  8. continue an interrupted run
+
+       $ tiny photos/ -o out/ --resume
+
+  9. use your own API key (https://tinypng.com/developers)
 
        $ tiny photo.jpg -k YOUR_API_KEY
        $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
@@ -57,12 +83,22 @@ def delta_desc(delta: int) -> str:
     return sign + file_size_desc(abs(delta))
 
 
-def collect_image_files(target: str) -> List[str]:
-    """Return every supported image below ``target`` if it is a directory."""
+def collect_image_files(target: str, exclude_dir: Optional[str] = None) -> List[str]:
+    """Return every supported image below ``target`` if it is a directory.
+
+    ``exclude_dir`` is skipped while walking, which matters when the output
+    directory lives inside the directory that is being compressed.
+    """
     if not os.path.isdir(target):
         return [target]
     found: List[str] = []
     for root, directories, filenames in os.walk(target):
+        if exclude_dir is not None:
+            directories[:] = [
+                name
+                for name in directories
+                if os.path.abspath(os.path.join(root, name)) != exclude_dir
+            ]
         directories.sort()
         for filename in sorted(filenames):
             path = os.path.join(root, filename)
@@ -88,16 +124,184 @@ def resolve_destination(src_path: str, output: Optional[str]) -> str:
     return output
 
 
-def compress_repeatedly(
-    client: TinyPNG,
-    src_path: str,
-    dst_path: str,
-    number: Optional[int] = None,
-) -> int:
-    """Compress the image and return the size it had before compressing."""
-    original_size = os.path.getsize(src_path)
-    client.compress_file(src_path, dst_path, number=number)
-    return original_size
+# ----------------------------------------------------------------------
+# resume state
+# ----------------------------------------------------------------------
+class ResumeState:
+    """Remembers which images were already written by a previous run."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._entries = self._load()
+
+    def _load(self) -> Dict[str, dict]:
+        try:
+            with open(self.path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return payload
+
+    @staticmethod
+    def _key(src_path: str) -> str:
+        return os.path.abspath(src_path)
+
+    def already_done(self, src_path: str, dst_path: str) -> bool:
+        entry = self._entries.get(self._key(src_path))
+        if not isinstance(entry, dict) or not os.path.isfile(dst_path):
+            return False
+        if entry.get("dst") != os.path.abspath(dst_path):
+            return False
+        try:
+            stat = os.stat(dst_path)
+        except OSError:
+            return False
+        return (
+            entry.get("dst_size") == stat.st_size
+            and entry.get("src_mtime_ns") == os.stat(src_path).st_mtime_ns
+        )
+
+    def mark_done(self, src_path: str, dst_path: str) -> None:
+        """Record a finished file (called after the file has been written)."""
+        with self._lock:
+            stat = os.stat(dst_path)
+            self._entries[self._key(src_path)] = {
+                "dst": os.path.abspath(dst_path),
+                "dst_size": stat.st_size,
+                "src_mtime_ns": os.stat(src_path).st_mtime_ns,
+            }
+            self._save()
+
+    def _save(self) -> None:
+        directory = os.path.dirname(os.path.abspath(self.path))
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        temp_path = "{}.tmp".format(self.path)
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(self._entries, handle, indent=2, sort_keys=True)
+        os.replace(temp_path, self.path)
+
+
+# ----------------------------------------------------------------------
+# work items
+# ----------------------------------------------------------------------
+@dataclass
+class Task:
+    index: int
+    src_path: str
+    dst_path: str
+    src_size: int
+
+
+@dataclass
+class TaskOutcome:
+    task: Task
+    ok: bool
+    dst_size: Optional[int] = None
+    error: Optional[str] = None
+    skipped: bool = False
+
+
+@dataclass
+class Totals:
+    succeeded: List[TaskOutcome] = field(default_factory=list)
+    failed: List[TaskOutcome] = field(default_factory=list)
+    skipped: List[TaskOutcome] = field(default_factory=list)
+
+    def add(self, outcome: TaskOutcome) -> None:
+        if outcome.skipped:
+            self.skipped.append(outcome)
+        elif outcome.ok:
+            self.succeeded.append(outcome)
+        else:
+            self.failed.append(outcome)
+
+    @property
+    def before(self) -> int:
+        return sum(o.task.src_size for o in self.succeeded)
+
+    @property
+    def after(self) -> int:
+        return sum(o.dst_size or 0 for o in self.succeeded)
+
+    @property
+    def processed(self) -> int:
+        return len(self.succeeded) + len(self.failed)
+
+
+# ----------------------------------------------------------------------
+# argument parsing
+# ----------------------------------------------------------------------
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
+    if value < 1:
+        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
+    return value
+
+
+def _non_negative_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("必须是非负整数: {!r}".format(raw))
+    if value < 0:
+        raise argparse.ArgumentTypeError("必须是非负整数: {!r}".format(raw))
+    return value
+
+
+def _dimension(raw: str, label: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("{} 必须是正整数: {!r}".format(label, raw))
+    if value <= 0:
+        raise argparse.ArgumentTypeError("{} 必须是正整数: {!r}".format(label, raw))
+    return value
+
+
+def parse_resize(raw: str) -> ResizeSpec:
+    """Parse ``fit:800x600`` / ``cover:800x600`` / ``thumb:800x600`` / ``scale:800``."""
+    method, separator, spec = raw.partition(":")
+    method = method.strip().lower()
+    spec = spec.strip().lower()
+    if not separator or not spec:
+        raise argparse.ArgumentTypeError(
+            "格式应为 METHOD:尺寸, 例如 fit:800x600 或 scale:800"
+        )
+    if method not in RESIZE_METHODS:
+        raise argparse.ArgumentTypeError(
+            "未知的缩放方式 {!r}, 可选: {}".format(method, "/".join(RESIZE_METHODS))
+        )
+    if method == "scale":
+        width_part, _, height_part = spec.partition("x")
+        if width_part and height_part:
+            raise argparse.ArgumentTypeError(
+                "scale 只能指定宽度或高度之一, 例如 scale:800 或 scale:x600"
+            )
+        if width_part:
+            return ResizeSpec(method, width=_dimension(width_part, "宽度"))
+        if height_part:
+            return ResizeSpec(method, height=_dimension(height_part, "高度"))
+        raise argparse.ArgumentTypeError("scale 需要宽度或高度, 例如 scale:800")
+    width_part, separator, height_part = spec.partition("x")
+    if not separator or not width_part or not height_part:
+        raise argparse.ArgumentTypeError(
+            "{} 需要宽和高, 例如 {}:800x600".format(method, method)
+        )
+    try:
+        return ResizeSpec(
+            method,
+            width=_dimension(width_part, "宽度"),
+            height=_dimension(height_part, "高度"),
+        )
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -127,6 +331,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="每张图片最多压缩 N 次; 不设置则重复压缩到体积不再变小 (每次消耗 1 次额度)",
     )
     parser.add_argument(
+        "-r",
+        "--resize",
+        type=parse_resize,
+        metavar="METHOD:SPEC",
+        help="压缩后缩放: fit:宽x高 / cover:宽x高 / thumb:宽x高 / scale:宽|x高",
+    )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=_positive_int,
+        default=DEFAULT_JOBS,
+        metavar="N",
+        help="并发处理的图片数量 (默认 {})".format(DEFAULT_JOBS),
+    )
+    parser.add_argument(
+        "--retry",
+        type=_non_negative_int,
+        default=1,
+        metavar="N",
+        help="失败图片的重试次数 (默认 1)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只列出将要处理的文件和目标路径, 不调用 API",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="跳过上次已成功处理的文件 (状态保存在 --state)",
+    )
+    parser.add_argument(
+        "--state",
+        metavar="PATH",
+        default=DEFAULT_STATE_FILE,
+        help="断点续压的状态文件 (默认 {})".format(DEFAULT_STATE_FILE),
+    )
+    parser.add_argument(
         "-k",
         "--app-key",
         "--app_key",
@@ -143,16 +385,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError:
-        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
-    if value < 1:
-        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
-    return value
-
-
+# ----------------------------------------------------------------------
+# execution
+# ----------------------------------------------------------------------
 def _tolerate_console_encoding() -> None:
     """Never crash on consoles that cannot encode the emoji/Chinese output."""
     for stream in (sys.stdout, sys.stderr):
@@ -165,10 +400,120 @@ def _tolerate_console_encoding() -> None:
             pass
 
 
+def _label(task: Task, total: int) -> str:
+    if total > 1:
+        return "[{}/{}] {}".format(task.index, total, task.src_path)
+    return task.src_path
+
+
+def _compress_task(
+    client: TinyPNG,
+    task: Task,
+    number: Optional[int],
+    resize: Optional[ResizeSpec],
+) -> TaskOutcome:
+    try:
+        client.compress_file(task.src_path, task.dst_path, number=number, resize=resize)
+        return TaskOutcome(
+            task=task, ok=True, dst_size=os.path.getsize(task.dst_path)
+        )
+    except TinyPNGError as error:
+        return TaskOutcome(task=task, ok=False, error=str(error))
+    except OSError as error:
+        return TaskOutcome(task=task, ok=False, error=str(error))
+
+
+def _report(outcome: TaskOutcome, total: int, resize: Optional[ResizeSpec]) -> None:
+    label = _label(outcome.task, total)
+    if outcome.skipped:
+        print("{} (跳过: 上次已完成)".format(label))
+        return
+    if not outcome.ok:
+        print("{} ❌ {}".format(label, outcome.error), file=sys.stderr)
+        return
+    delta = (outcome.dst_size or 0) - outcome.task.src_size
+    line = "{} ({} -> {})[{}]".format(
+        label,
+        file_size_desc(outcome.task.src_size),
+        file_size_desc(outcome.dst_size or 0),
+        delta_desc(delta),
+    )
+    if resize is not None:
+        line += " [{}]".format(resize)
+    print(line)
+
+
+def _run_sequential(
+    client: TinyPNG,
+    tasks: List[Task],
+    number: Optional[int],
+    resize: Optional[ResizeSpec],
+    state: Optional[ResumeState],
+    totals: Totals,
+    total: int,
+) -> None:
+    for task in tasks:
+        outcome = _compress_task(client, task, number, resize)
+        if outcome.ok and state is not None:
+            state.mark_done(task.src_path, task.dst_path)
+        totals.add(outcome)
+        _report(outcome, total, resize)
+
+
+def _run_concurrent(
+    client: TinyPNG,
+    tasks: List[Task],
+    number: Optional[int],
+    resize: Optional[ResizeSpec],
+    state: Optional[ResumeState],
+    totals: Totals,
+    jobs: int,
+    total: int,
+) -> None:
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_compress_task, client, task, number, resize): task
+            for task in tasks
+        }
+        for future in as_completed(futures):
+            outcome = future.result()
+            if outcome.ok and state is not None:
+                state.mark_done(outcome.task.src_path, outcome.task.dst_path)
+            totals.add(outcome)
+            _report(outcome, total, resize)
+
+
+def _print_summary(totals: Totals, api_calls: Optional[int]) -> None:
+    if totals.processed:
+        parts = ["完成: {}/{} 张".format(len(totals.succeeded), totals.processed)]
+        before, after = totals.before, totals.after
+        saved = before - after
+        percent = (saved * 100.0 / before) if before else 0.0
+        parts[0] += ", {} -> {}, 节省 {} ({:.1f}%)".format(
+            file_size_desc(before),
+            file_size_desc(after),
+            file_size_desc(saved),
+            percent,
+        )
+    else:
+        parts = ["完成: 0 张"]
+    if totals.failed:
+        parts.append("失败 {} 张".format(len(totals.failed)))
+    if totals.skipped:
+        parts.append("跳过 {} 张".format(len(totals.skipped)))
+    if api_calls:
+        parts.append("API 压缩 {} 次".format(api_calls))
+    print(" | ".join(parts))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _tolerate_console_encoding()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    excluded_dir = None
+    if args.output is not None and is_directory_target(args.output):
+        excluded_dir = os.path.abspath(args.output)
 
     targets: List[str] = []
     failures = 0
@@ -177,10 +522,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("💥 {}: 路径不存在".format(path), file=sys.stderr)
             failures += 1
             continue
-        if os.path.isdir(path) and not collect_image_files(path):
+        found = collect_image_files(path, exclude_dir=excluded_dir)
+        if not found and os.path.isdir(path):
             print("⚠️  {}: 目录下没有可压缩的图片".format(path), file=sys.stderr)
             continue
-        targets.extend(collect_image_files(path))
+        targets.extend(found)
 
     if not targets:
         return 1 if failures else 0
@@ -190,34 +536,80 @@ def main(argv: Optional[List[str]] = None) -> int:
             "多个输入图片时 -o/--output 必须是一个目录 (以 {} 结尾)".format(os.sep)
         )
 
-    client = TinyPNG(app_key=args.app_key)
-    total = len(targets)
-    for index, src_path in enumerate(targets, start=1):
-        dst_path = resolve_destination(src_path, args.output)
-        label = "[{}/{}] {}".format(index, total, src_path) if total > 1 else src_path
-        try:
-            original_size = compress_repeatedly(
-                client, src_path, dst_path, number=args.number
-            )
-            final_size = os.path.getsize(dst_path)
-            print(
-                "{} ({} -> {})[{}]".format(
-                    label,
-                    file_size_desc(original_size),
-                    file_size_desc(final_size),
-                    delta_desc(final_size - original_size),
-                )
-            )
-        except TinyPNGError as error:
-            print("{} ❌ {}".format(label, error), file=sys.stderr)
-            failures += 1
-        except OSError as error:
-            print("{} ❌ {}".format(label, error), file=sys.stderr)
-            failures += 1
+    tasks = [
+        Task(
+            index=index,
+            src_path=src_path,
+            dst_path=resolve_destination(src_path, args.output),
+            src_size=os.path.getsize(src_path),
+        )
+        for index, src_path in enumerate(targets, start=1)
+    ]
+    total = len(tasks)
 
-    if total > 1:
-        print("完成: {}/{} 张图片压缩成功".format(total - failures, total))
-    return 0 if failures == 0 else 1
+    state: Optional[ResumeState] = None
+    pending: List[Task] = []
+    totals = Totals()
+    if args.resume:
+        state = ResumeState(args.state)
+    for task in tasks:
+        if state is not None and state.already_done(task.src_path, task.dst_path):
+            outcome = TaskOutcome(task=task, ok=True, skipped=True)
+            totals.add(outcome)
+            _report(outcome, total, args.resize)
+        else:
+            pending.append(task)
+
+    if args.dry_run:
+        for task in pending:
+            line = "{} ({}) -> {}".format(
+                _label(task, total), file_size_desc(task.src_size), task.dst_path
+            )
+            if args.resize is not None:
+                line += " [{}]".format(args.resize)
+            print(line)
+        planned = sum(task.src_size for task in pending)
+        print(
+            "待处理 {} 张, 合计 {} (dry-run, 未调用 API)".format(
+                len(pending), file_size_desc(planned)
+            )
+        )
+        return 1 if failures else 0
+
+    if failures and not pending:
+        return 1
+
+    client = TinyPNG(app_key=args.app_key)
+    for attempt in range(args.retry + 1):
+        if not pending:
+            break
+        if attempt:
+            print(
+                "重试第 {}/{} 轮: {} 张".format(attempt, args.retry, len(pending)),
+                file=sys.stderr,
+            )
+            totals.failed.clear()
+        if args.jobs > 1 and len(pending) > 1:
+            _run_concurrent(
+                client,
+                pending,
+                args.number,
+                args.resize,
+                state,
+                totals,
+                args.jobs,
+                total,
+            )
+        else:
+            _run_sequential(
+                client, pending, args.number, args.resize, state, totals, total
+            )
+        pending = [outcome.task for outcome in totals.failed]
+
+    api_calls = client.api_calls
+    if total > 1 or totals.failed or totals.skipped:
+        _print_summary(totals, api_calls)
+    return 0 if not totals.failed and not failures else 1
 
 
 if __name__ == "__main__":  # pragma: no cover

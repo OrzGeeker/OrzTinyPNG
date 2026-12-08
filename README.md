@@ -29,6 +29,11 @@ tiny [options] path [path ...]
 | `path ...` | One or more image files or directories (directories are walked recursively) |
 | `-o, --output PATH` | Write the result to that file, or into that directory. Without it the original image is replaced |
 | `-n, --number N` | Compress each image at most `N` times. Without it an image is re-compressed until it stops getting smaller (each pass consumes one compression of the API quota) |
+| `-r, --resize METHOD:SPEC` | Resize after compressing: `fit:1920x1080`, `cover:800x600`, `thumb:800x600`, `scale:512`, `scale:x512` |
+| `-j, --jobs N` | Compress up to `N` images concurrently (default 4) |
+| `--retry N` | Retry failed images `N` times (default 1) |
+| `--dry-run` | Print the planned work without calling the API |
+| `--resume` / `--state PATH` | Skip images already written by a previous run; state lives in `.orztinypng-state.json` by default |
 | `-k, --app-key KEY` | TinyPNG API key. Falls back to `TINIFY_API_KEY`, then to the built-in shared key |
 | `-V, --version` | Print the version |
 | `-h, --help` | Print the help text |
@@ -55,7 +60,17 @@ $ tiny .
 # 5. compress several paths at once, each image twice
 $ tiny a.png b.jpg -n 2
 
-# 6. use your own API key (https://tinypng.com/developers)
+# 6. compress and resize afterwards
+$ tiny photos/ -o out/ --resize fit:1920x1080
+$ tiny logo.png --resize scale:512
+
+# 7. see what would happen, without spending API compressions
+$ tiny photos/ -o out/ --dry-run
+
+# 8. continue an interrupted batch
+$ tiny photos/ -o out/ --resume
+
+# 9. use your own API key (https://tinypng.com/developers)
 $ tiny photo.jpg -k YOUR_API_KEY
 $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
 ```
@@ -69,6 +84,17 @@ $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
   exits with `1` when at least one of them failed and `2` on CLI misuse.
 * `-o` must point to a directory when more than one image is processed.
 * Missing parent directories of the output path are created.
+* Repeated compression (the default) stops as soon as a pass stops making the
+  image smaller, and that pass is neither downloaded nor written, so a larger
+  file is never produced and no extra download is spent.
+* `-j` runs several images at once. Every finished image is reported on its own
+  line, and a summary reports the batch total:
+  `完成: 3/3 张, 4.20MB -> 1.10MB, 节省 3.10MB (73.8%) | API 压缩 4 次`.
+* `--resume` keys the state file on the destination file and the source
+  modification time, so files that changed since the last run are picked up
+  again while finished ones are skipped.
+* When the `-o` directory lives inside an input directory, it is excluded from
+  the walk, so compressed copies are never compressed a second time.
 
 ### Exit codes
 
@@ -84,12 +110,15 @@ The CLI is a thin wrapper around `orztinypng.TinyPNG`, which can be used
 directly:
 
 ```python
-from orztinypng import TinyPNG, AccountError, TinyPNGError
+from orztinypng import ResizeSpec, TinyPNG, TinyPNGError
 
 client = TinyPNG()                      # or TinyPNG(app_key="YOUR_API_KEY")
 
-result = client.compress_file("photo.png", "out.png", number=2)
+result = client.compress_file(
+    "photo.png", "out.png", number=2, resize=ResizeSpec("fit", 800, 600)
+)
 print(result.input.size, result.output.size, result.delta, result.output.ratio)
+print(client.api_calls, client.compression_count)  # run / monthly quota
 
 result = client.compress_data(image_bytes)        # raw bytes in
 result = client.compress_url("https://.../a.png") # remote image
@@ -121,8 +150,8 @@ TINIFY_API_KEY=YOUR_API_KEY .venv/bin/python -m pytest tests/test_integration.py
 
 ## Migrating from the Homebrew / Swift edition
 
-Up to `0.0.6` the tool was shipped as a Swift binary through the
-`orzgeeker/core` Homebrew tap. Since `0.1.0` it is a pure Python package:
+The Swift binary was distributed through the `orzgeeker/core` Homebrew tap. It
+has been retired, and from `0.0.6` the package is a pure Python implementation:
 
 ```bash
 brew uninstall orztinypng 2>/dev/null || true   # drop the old Swift binary

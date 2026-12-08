@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -110,6 +111,42 @@ class Result:
         )
 
 
+@dataclass(frozen=True)
+class ResizeSpec:
+    """Target size of the resize step applied after compression."""
+
+    method: str = "fit"
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> "ResizeSpec":
+        if self.method not in RESIZE_METHODS:
+            raise ValueError(
+                "method 必须是 {} 之一".format("/".join(RESIZE_METHODS))
+            )
+        if self.method == "scale":
+            if (self.width is None) == (self.height is None):
+                raise ValueError(
+                    "method=scale 需要且仅需要 width 与 height 中的一个"
+                )
+        elif self.width is None or self.height is None:
+            raise ValueError(
+                "method={} 需要同时提供 width 与 height".format(self.method)
+            )
+        for value in (self.width, self.height):
+            if value is not None and value <= 0:
+                raise ValueError("缩放尺寸必须为正整数")
+        return self
+
+    def __str__(self) -> str:
+        if self.method == "scale":
+            return "scale:{}".format(self.width or "x{}".format(self.height))
+        return "{}:{}x{}".format(self.method, self.width, self.height)
+
+
 def is_supported_image(path: str) -> bool:
     """Whether the file extension is one of the formats the API accepts."""
     extension = os.path.splitext(path)[1].lower().lstrip(".")
@@ -130,6 +167,9 @@ class TinyPNG:
         self.retries = retries
         #: Latest value of the ``Compression-Count`` response header, if seen.
         self.compression_count: Optional[int] = None
+        #: Number of successful ``/shrink`` calls made by this client.
+        self.api_calls = 0
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # public API
@@ -155,6 +195,7 @@ class TinyPNG:
         src_path: str,
         dst_path: Optional[str] = None,
         number: Optional[int] = None,
+        resize: Optional[ResizeSpec] = None,
     ) -> Result:
         """Compress a local file, writing the result to ``dst_path``.
 
@@ -163,7 +204,10 @@ class TinyPNG:
         atomically, so a failed download can never truncate the original.
 
         With ``number`` left as ``None`` the already compressed bytes are
-        submitted again until TinyPNG stops making the image smaller.
+        submitted again until TinyPNG stops making the image smaller.  A pass
+        that does not improve the result is dropped without being downloaded,
+        so a larger file is never written.  ``resize`` applies the TinyPNG
+        resize operation to the best pass before the file is written.
         """
         dst_path = dst_path or src_path
         if not is_supported_image(src_path):
@@ -173,20 +217,29 @@ class TinyPNG:
                     "/".join(SUPPORTED_FORMATS),
                 )
             )
+        if resize is not None:
+            resize.validate()
         with open(src_path, "rb") as handle:
             payload = handle.read()
 
         result = self.compress_data(payload)
-        compressed = self.download(result.output.url)
+        best = self.download(result.output.url)
         passes = 1
-        while number is None or passes < number:
-            if number is None and result.delta >= 0:
-                break
-            result = self.compress_data(compressed)
-            compressed = self.download(result.output.url)
+        while (number is None or passes < number) and result.delta < 0:
+            candidate = self.compress_data(best)
             passes += 1
+            if candidate.delta >= 0:
+                # No gain (or the image got bigger): keep the bytes we have.
+                break
+            result = candidate
+            best = self.download(result.output.url)
 
-        _write_atomically(dst_path, compressed)
+        data = best
+        if resize is not None:
+            data = self.resize(
+                result.output.url, resize.method, resize.width, resize.height
+            )
+        _write_atomically(dst_path, data)
         return result
 
     def download(self, url: str) -> bytes:
@@ -208,15 +261,7 @@ class TinyPNG:
         ``scale`` needs exactly one of ``width``/``height``; the other methods
         need both.
         """
-        if method not in RESIZE_METHODS:
-            raise ValueError(
-                "method 必须是 {} 之一".format("/".join(RESIZE_METHODS))
-            )
-        if method == "scale":
-            if (width is None) == (height is None):
-                raise ValueError("method=scale 需要且仅需要 width 与 height 中的一个")
-        elif width is None or height is None:
-            raise ValueError("method={} 需要同时提供 width 与 height".format(method))
+        ResizeSpec(method, width, height)
         body = json.dumps(
             {"resize": {"method": method, "width": width, "height": height}}
         ).encode("utf-8")
@@ -296,14 +341,16 @@ class TinyPNG:
         except (TypeError, ValueError):
             pass
 
-    @staticmethod
-    def _parse_result(status: int, payload: bytes) -> Result:
+    def _parse_result(self, status: int, payload: bytes) -> Result:
         if status not in (200, 201):
             raise ServerError("压缩图片失败", status)
         try:
-            return Result.from_json(json.loads(payload.decode("utf-8")))
+            result = Result.from_json(json.loads(payload.decode("utf-8")))
         except (KeyError, TypeError, ValueError):
             raise ServerError("无法解析 TinyPNG 返回的数据", status) from None
+        with self._lock:
+            self.api_calls += 1
+        return result
 
 
 def _status_of(response) -> int:

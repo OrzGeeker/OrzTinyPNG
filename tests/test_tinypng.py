@@ -14,6 +14,7 @@ from orztinypng.tinypng import (
     AccountError,
     ClientError,
     ConnectionError,
+    ResizeSpec,
     ServerError,
     TinyPNG,
 )
@@ -333,9 +334,12 @@ def test_compress_file_repeats_until_no_improvement(monkeypatch, tmp_path):
 
     result = TinyPNG(app_key="key", retries=0).compress_file(str(src))
 
-    assert len(recorder.requests) == 4
-    assert result.input.size == 600
-    assert src.read_bytes() == b"b" * 600
+    # the second pass did not improve anything: its output is not downloaded,
+    # and the returned Result describes the pass that produced the written bytes
+    assert len(recorder.requests) == 3
+    assert result.input.size == 1000
+    assert result.output.size == 600
+    assert src.read_bytes() == b"a" * 600
 
 
 def test_compress_file_repeats_only_number_times(monkeypatch, tmp_path):
@@ -370,9 +374,9 @@ def test_compress_file_stops_when_image_stops_shrinking(monkeypatch, tmp_path):
 
     TinyPNG(app_key="key", retries=0).compress_file(str(src))
 
-    # the second pass made the image bigger, so no third pass is attempted
-    assert len(recorder.requests) == 4
-    assert src.read_bytes() == b"bigger"
+    # the second pass made the image bigger: it is neither downloaded nor written
+    assert len(recorder.requests) == 3
+    assert src.read_bytes() == b"compressed"
 
 
 def test_compress_file_with_output_does_not_touch_source(monkeypatch, tmp_path):
@@ -392,7 +396,7 @@ def test_compress_file_with_output_does_not_touch_source(monkeypatch, tmp_path):
     TinyPNG(app_key="key", retries=0).compress_file(str(src), str(dst))
 
     assert src.read_bytes() == b"x" * 1000
-    assert dst.read_bytes() == b"b" * 500
+    assert dst.read_bytes() == b"a" * 500
 
 
 @pytest.mark.skipif(os.name != "posix", reason="file modes are POSIX specific")
@@ -439,3 +443,81 @@ def test_target_mode_keeps_existing_mode(tmp_path):
     existing.write_bytes(b"x")
     os.chmod(existing, 0o644)
     assert tinypng._target_mode(str(existing)) == 0o644
+
+
+def test_number_is_a_cap_but_stops_when_there_is_no_gain(monkeypatch, tmp_path):
+    recorder = install(
+        monkeypatch,
+        Recorder(
+            FakeResponse(201, payload(1000, 800)),
+            FakeResponse(200, b"compressed"),
+            FakeResponse(201, payload(800, 800)),
+        ),
+    )
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"x" * 1000)
+
+    TinyPNG(app_key="key", retries=0).compress_file(str(src), number=5)
+
+    # only one extra pass is attempted even though 5 were allowed
+    assert len(recorder.requests) == 3
+    assert src.read_bytes() == b"compressed"
+
+
+def test_api_calls_counts_successful_passes(monkeypatch, tmp_path):
+    install(
+        monkeypatch,
+        Recorder(
+            FakeResponse(201, payload(1000, 600)),
+            FakeResponse(200, b"a" * 600),
+            FakeResponse(201, payload(600, 600)),
+        ),
+    )
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"x" * 1000)
+    client = TinyPNG(app_key="key", retries=0)
+
+    client.compress_file(str(src))
+
+    assert client.api_calls == 2
+
+
+def test_compress_file_applies_resize(monkeypatch, tmp_path):
+    recorder = install(
+        monkeypatch,
+        Recorder(
+            FakeResponse(201, payload(1000, 500)),
+            FakeResponse(200, b"compressed"),
+            FakeResponse(200, b"resized"),
+        ),
+    )
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"x" * 1000)
+    dst = tmp_path / "out.png"
+
+    TinyPNG(app_key="key", retries=0).compress_file(
+        str(src), str(dst), number=1, resize=ResizeSpec("fit", 100, 50)
+    )
+
+    assert dst.read_bytes() == b"resized"
+    resize_request = recorder.requests[-1]
+    assert json.loads(resize_request.data.decode()) == {
+        "resize": {"method": "fit", "width": 100, "height": 50}
+    }
+
+
+def test_resize_spec_validates_on_creation():
+    with pytest.raises(ValueError):
+        ResizeSpec("nope", 10, 10)
+    with pytest.raises(ValueError):
+        ResizeSpec("fit", 10, None)
+    with pytest.raises(ValueError):
+        ResizeSpec("fit", 0, 10)
+    with pytest.raises(ValueError):
+        ResizeSpec("scale", 10, 10)
+
+
+def test_resize_spec_str():
+    assert str(ResizeSpec("fit", 800, 600)) == "fit:800x600"
+    assert str(ResizeSpec("scale", width=800)) == "scale:800"
+    assert str(ResizeSpec("scale", height=600)) == "scale:x600"

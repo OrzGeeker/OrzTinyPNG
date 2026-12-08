@@ -88,3 +88,6 @@ py3
 .vscode/
 .DS_Store
 .venv/
+
+# OrzTinyPNG --resume state
+.orztinypng-state.json
