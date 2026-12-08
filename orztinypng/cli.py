@@ -42,7 +42,7 @@ EXAMPLES
 
 
 def file_size_desc(size: int) -> str:
-    """Format a byte count the way the former Swift edition did (``1.50MB``)."""
+    """Format a byte count, e.g. ``1.50MB``."""
     value = float(size)
     unit_index = 0
     while value >= 1024.0 and unit_index < len(FILE_SIZE_UNITS) - 1:

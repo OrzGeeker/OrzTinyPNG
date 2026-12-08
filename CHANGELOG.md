@@ -1,0 +1,81 @@
+# Changelog
+
+## 0.1.0
+
+The project now ships a single Python implementation. The Swift edition
+(SwiftPM + Homebrew) is retired; `Package.swift`, `Package.resolved`,
+`Sources/`, `Tests/`, the old `src/` package and `setup.py` were removed (they
+remain in the git history) and the `orztinypng` formula was dropped from the
+[`orzgeeker/core`](https://github.com/OrzGeeker/homebrew-core) tap.
+
+### Added
+
+- `-o/--output`: write to another file, or into a directory (created when
+  missing, parent directories included). No trailing `/` is required.
+- `-n/--number N`: compress each image at most `N` times.
+- `-k/--app-key` (alias `--app_key`) and the `TINIFY_API_KEY` environment
+  variable. A built-in key is still the last fallback.
+- Several paths per invocation.
+- WebP support, so the supported formats are `png`, `jpg`, `jpeg` and `webp`
+  (case insensitive).
+- Per-image output with sizes and delta:
+  `photo.png (49.79KB -> 46.97KB)[-2.82KB]`.
+- `orztinypng.TinyPNG` library API: `compress_data`, `compress_url`,
+  `compress_file(number=)`, `download`, `resize`, plus `compression_count`.
+- Classified errors (`AccountError`, `ClientError`, `ServerError`,
+  `ConnectionError`) carrying the HTTP `status`.
+- Retries with exponential backoff for `429`, `5xx` and network failures.
+- 58 unit tests with mocked HTTP plus opt-in tests against the real API, a CI
+  matrix (Ubuntu/macOS/Windows × Python 3.9–3.13) and Dependabot for `pip` and
+  `github-actions`.
+
+### Changed
+
+- Default behaviour (no `--number`) repeats compression until the image stops
+  shrinking, and now re-submits the **compressed** bytes instead of the
+  original file.
+- The destination is written through a temporary file and `os.replace`, keeping
+  the permissions of the replaced file, so an interrupted download can never
+  truncate the original image.
+- A failing image no longer aborts the remaining ones; the exit code is `1`
+  when anything failed and `2` on CLI misuse.
+- `stdin`/`stdout` are reconfigured with `errors="replace"` so emoji/Chinese
+  output cannot crash on legacy Windows code pages.
+- Minimum Python version is 3.9 (PEP 639 metadata needs `setuptools >= 77`,
+  which does not support 3.8).
+
+### Fixed
+
+- `tiny -k KEY image.png` treated `-k` and `KEY` as paths: the parsed arguments
+  were overwritten with `sys.argv[1:]`.
+- The error branch itself raised `AttributeError` (`e.message` does not exist
+  in Python 3).
+- `twine` was declared as a runtime dependency.
+- Infinite loop when compressing repeatedly with `-o` to another path.
+
+### Removed
+
+- `tinify` runtime dependency: the API client is implemented on `urllib`.
+- The Swift edition, its tests, `Package.swift`/`Package.resolved`, `setup.py`,
+  `setup.cfg`, `make_env` and `requirements`.
+
+### Feature parity check with the retired Swift edition
+
+| Swift edition | Python edition | Test |
+| --- | --- | --- |
+| `tiny <image>` (in place) | `tiny <image>` | `test_single_file_in_place` |
+| `tiny <image> -o <file>` | same | `test_output_file` |
+| `tiny <dir> -o <dir>` (trailing `/` required) | same (separator optional) | `test_output_existing_directory`, `test_output_directory_with_trailing_separator` |
+| `tiny <dir>` (recursive, format filter) | same | `test_directory_is_walked_recursively_and_filtered` |
+| `tiny .` | same | same as above |
+| `--number n` | `-n/--number n` | `test_compress_file_repeats_only_number_times` |
+| repeat until the size stops shrinking | default behaviour | `test_compress_file_repeats_until_no_improvement` |
+| progress bar with `(in -> out)[±delta]` | one line per image, same size/delta info | `test_single_file_in_place` |
+| formats png/jpg/jpeg/webp | same | `test_directory_is_walked_recursively_and_filtered` |
+| create missing output directories | same | `test_compress_file_writes_atomically_and_creates_parents` |
+| library `compress(imageData:)` | `TinyPNG.compress_data` | `test_compress_data_returns_result_and_tracks_count` |
+| library `compress(url:)` | `TinyPNG.compress_url` | `test_compress_url_sends_source_json` |
+| library `download(url:)` | `TinyPNG.download` | `test_download_returns_bytes` |
+| library `resize(for:resizeModel:)` | `TinyPNG.resize(url, method, width, height)` | `test_resize_sends_payload` |
+| `TinyPNGAPIError` cases | `TinyPNGError` subclasses with HTTP `status` | `test_unauthorized_raises_account_error`, `test_client_error_is_not_retried`, `test_network_error_raises_connection_error` |
+| API key passed to `TinyPNGAPI(apiKey:)` | `TinyPNG(app_key=...)`, `-k`, `TINIFY_API_KEY` | `test_api_key_precedence`, `test_app_key_is_forwarded` |

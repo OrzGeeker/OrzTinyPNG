@@ -1,7 +1,6 @@
 """TinyPNG (Tinify) API client.
 
-Stdlib only, so the CLI has no third party runtime dependency.  The feature
-set is the one that used to live in the Swift `libTinyPNG` target:
+Standard library only, so the CLI has no third party runtime dependency:
 
 * compress raw image data / a remote image URL / a local file
 * download the compressed image

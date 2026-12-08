@@ -5,9 +5,7 @@
 The command line tool for compressing **PNG / JPG / WebP** images with the
 [TinyPNG](https://tinypng.com/) API.
 
-Since `0.1.0` the project ships a single Python implementation; the former
-Swift edition (SwiftPM + Homebrew) was retired — see
-[Migrating from the Swift edition](#migrating-from-the-swift-edition).
+Requires Python 3.9+ and nothing outside the standard library.
 
 ## Installation
 
@@ -15,14 +13,10 @@ Swift edition (SwiftPM + Homebrew) was retired — see
 python3 -m pip install --upgrade OrzTinyPNG
 ```
 
-The package has **no runtime dependency** outside the Python standard library
-(`>= 3.9`).
-
-The wheel is pure Python (`py3-none-any`), so the same package works on macOS,
-Linux and Windows. CI runs the test suite on all three operating systems with
-CPython 3.9 – 3.13. On Windows the installer also registers `tiny.exe`, so the
-commands below work unchanged (prefix them with `py -m` if `tiny` is not on
-`PATH`, e.g. `py -m orztinypng photo.jpg`).
+The wheel is `py3-none-any`, so the same package works on macOS, Linux and
+Windows; CI runs the test suite on all three (CPython 3.9 – 3.13). On Windows
+the installer also registers `tiny.exe`; if `tiny` is not on `PATH`, use
+`py -m orztinypng` instead (e.g. `py -m orztinypng photo.jpg`).
 
 ## Usage
 
@@ -125,47 +119,22 @@ against the real API (they consume quota):
 TINIFY_API_KEY=YOUR_API_KEY .venv/bin/python -m pytest tests/test_integration.py
 ```
 
-## Migrating from the Swift edition
+## Migrating from the Homebrew / Swift edition
 
-The Swift edition was retired in `0.1.0`. Before removing it, every capability
-of `Sources/libTinyPNG` + `Sources/OrzTinyPNG` was mapped onto the Python
-package:
-
-| Swift edition | Python edition | Verified in |
-| --- | --- | --- |
-| `tiny <image>` (in place) | `tiny <image>` | `test_single_file_in_place` |
-| `tiny <image> -o <file>` | same | `test_output_file` |
-| `tiny <dir> -o <dir>` (trailing `/` required) | same (trailing separator optional) | `test_output_existing_directory`, `test_output_directory_with_trailing_separator` |
-| `tiny <dir>` (recursive, format filter) | same | `test_directory_is_walked_recursively_and_filtered` |
-| `tiny .` | same | same as above |
-| `--number n` | `-n/--number n` | `test_compress_file_repeats_only_number_times` |
-| repeat until the size stops shrinking | default behaviour | `test_compress_file_repeats_until_no_improvement` |
-| progress bar with `(in -> out)[±delta]` | one deterministic line per image, same size/delta info | `test_single_file_in_place` |
-| formats png/jpg/jpeg/webp | same | `test_directory_is_walked_recursively_and_filtered` |
-| create missing output directories | same | `test_compress_file_writes_atomically_and_creates_parents` |
-| library: `compress(imageData:)` | `TinyPNG.compress_data` | `test_compress_data_returns_result_and_tracks_count` |
-| library: `compress(url:)` | `TinyPNG.compress_url` | `test_compress_url_sends_source_json` |
-| library: `download(url:)` | `TinyPNG.download` | `test_download_returns_bytes` |
-| library: `resize(for:resizeModel:)` | `TinyPNG.resize(url, method, width, height)` | `test_resize_sends_payload` |
-| `TinyPNGAPIError` cases | `TinyPNGError` subclasses with HTTP `status` | `test_unauthorized_raises_account_error`, `test_client_error_is_not_retried`, `test_network_error_raises_connection_error` |
-| API key injected via `TinyPNGAPI(apiKey:)` | `TinyPNG(app_key=...)`, `-k`, `TINIFY_API_KEY` | `test_api_key_precedence`, `test_app_key_is_forwarded` |
-
-Improvements made while porting:
-
-* a failing image no longer aborts the remaining files;
-* the compressed bytes (not the untouched original) are re-submitted when
-  compressing repeatedly — the Swift loop never terminated for `-o` output;
-* the destination is written atomically, so an interrupted download can never
-  truncate the original image.
-
-`Package.swift`, `Package.resolved`, the Swift sources and the Swift tests were
-removed (they remain in the git history), and the Homebrew formula was dropped
-from the `orzgeeker/core` tap:
+Up to `0.0.6` the tool was shipped as a Swift binary through the
+`orzgeeker/core` Homebrew tap. Since `0.1.0` it is a pure Python package:
 
 ```bash
-brew uninstall orztinypng 2>/dev/null || true
-python3 -m pip install OrzTinyPNG
+brew uninstall orztinypng 2>/dev/null || true   # drop the old Swift binary
+python3 -m pip install --upgrade OrzTinyPNG
 ```
+
+The commands are unchanged (`tiny <file>`, `-o`, `--number`, recursive
+directories). `-o` no longer needs a trailing `/` to be treated as a directory,
+and `-k/--app-key` / `TINIFY_API_KEY` and several paths per invocation are now
+supported. The Swift sources and the Homebrew formula were removed and remain
+only in the git history; [CHANGELOG.md](CHANGELOG.md) lists every ported
+feature.
 
 ## License
 

@@ -1,6 +1,5 @@
 version: 2
-# The Swift edition was retired in 0.1.0, so there is no `swift` ecosystem
-# entry any more. Python dependencies and the CI actions are kept up to date.
+# Python dependencies and the CI actions are kept up to date.
 updates:
   - package-ecosystem: pip
     directory: "/"
