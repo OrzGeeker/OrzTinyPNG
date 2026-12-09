@@ -97,8 +97,14 @@ make env        # venv + editable install with dev extras
 make test       # unit tests: no network, no key, no quota
 make test-live  # opt-in tests against the real API (needs TINIFY_API_KEY)
 make build      # sdist + wheel into dist/
-make publish    # build and upload to PyPI
 ```
+
+## Releasing
+
+Bump `version` in `pyproject.toml`, then create a GitHub release for the matching
+tag. The `publish` workflow builds the sdist/wheel and uploads them to PyPI via
+OIDC trusted publishing (no token); `workflow_dispatch` can publish an existing
+tag manually.
 
 ## License
 
