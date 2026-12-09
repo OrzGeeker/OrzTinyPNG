@@ -6,25 +6,29 @@ Compress **PNG / JPG / WebP** from the terminal with the
 [TinyPNG](https://tinypng.com/) API.
 
 ```bash
-pip install OrzTinyPNG
+uv tool install OrzTinyPNG       # needs Python 3.10+ (uv picks a suitable one)
 tiny --init                      # store your API key once
 tiny photos -o out -r 1920x1080  # compress and fit into 1920x1080
 ```
 
 ## Install
 
-Python 3.10+ on macOS, Linux and Windows — one pure-Python wheel, tested on all
-three. The only dependency is [`keyring`](https://pypi.org/project/keyring/).
-On Windows `tiny.exe` is installed as well; without it use `py -m orztinypng`.
-
-If `pip install` reports that no matching distribution was found, `python3` on
-your `PATH` is older than 3.10 (macOS Command Line Tools still ships 3.9). Use an
-explicit interpreter, or let `uv` pick one:
+Requires **Python 3.10+**: one pure-Python wheel, the only dependency is
+[`keyring`](https://pypi.org/project/keyring/).
 
 ```bash
-python3.13 -m pip install --upgrade OrzTinyPNG
-uv tool install --python 3.13 OrzTinyPNG     # or: pipx install --python 3.13 OrzTinyPNG
+uv tool install OrzTinyPNG                    # simplest, isolated (see above)
+python3.13 -m venv ~/.venvs/tiny             # or a venv you manage yourself
+~/.venvs/tiny/bin/pip install --upgrade OrzTinyPNG
 ```
+
+A plain `pip install OrzTinyPNG` only works with a 3.10+ interpreter that is not
+externally managed: 3.9 (macOS Command Line Tools) resolves to the yanked 0.0.5,
+while Homebrew/system Pythons refuse installs outside a venv (PEP 668). Check
+`python3 --version` first.
+
+On Windows `tiny.exe` is installed too; without it on `PATH` use
+`py -m orztinypng`.
 
 ## API key
 
