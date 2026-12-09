@@ -339,6 +339,9 @@ def test_help_lists_every_option():
         "--inspect",
         "-i",
         "-c",
+        "--upgrade",
+        "--check",
+        "--yes",
     ):
         assert option in completed.stdout
     for group in ("常用选项", "配置", "去水印", "进阶选项"):
@@ -1221,3 +1224,126 @@ def test_a_file_name_output_for_a_batch_is_rejected(fake, image, tmp_path, capsy
     assert info.value.code == 2
     assert "请给出目录" in capsys.readouterr().err
     assert fake.calls == []
+
+
+# ----------------------------------------------------------------------
+# self-upgrade
+# ----------------------------------------------------------------------
+def _install_method(monkeypatch, name="uv", command=("uv", "tool", "upgrade", "OrzTinyPNG"), note=""):
+    method = cli.upgrade.InstallMethod(name, command, note)
+    monkeypatch.setattr(cli.upgrade, "detect_install_method", lambda: method)
+    return method
+
+
+def test_upgrade_check_reports_a_newer_release(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+    called = []
+    monkeypatch.setattr(
+        cli.upgrade, "run_upgrade", lambda method: called.append(method) or 0
+    )
+    _install_method(monkeypatch)
+
+    assert cli.main(["--upgrade", "--check"]) == 0
+
+    out = capsys.readouterr().out
+    assert "当前版本: 0.1.0" in out
+    assert "PyPI 最新: 0.2.0" in out
+    assert "uv tool upgrade OrzTinyPNG" in out
+    assert "未执行升级" in out
+    assert called == []
+
+
+def test_upgrade_says_when_already_current(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.2.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+
+    assert cli.main(["--upgrade"]) == 0
+
+    assert "已是最新版本" in capsys.readouterr().out
+
+
+def test_upgrade_yes_runs_the_installer(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+    called = []
+    monkeypatch.setattr(
+        cli.upgrade, "run_upgrade", lambda method: called.append(method) or 0
+    )
+    method = _install_method(monkeypatch)
+
+    assert cli.main(["-U", "--yes"]) == 0
+
+    assert called == [method]
+    assert "升级完成" in capsys.readouterr().out
+
+
+def test_upgrade_non_interactive_needs_yes(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+    called = []
+    monkeypatch.setattr(
+        cli.upgrade, "run_upgrade", lambda method: called.append(method) or 0
+    )
+    _install_method(monkeypatch)
+
+    assert cli.main(["--upgrade"]) == 2
+
+    assert "--yes" in capsys.readouterr().err
+    assert called == []
+
+
+def test_upgrade_explains_an_environment_it_cannot_update(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+    _install_method(
+        monkeypatch,
+        name="editable",
+        command=None,
+        note="请在仓库里 git pull 后重新安装",
+    )
+
+    assert cli.main(["--upgrade"]) == 2
+
+    err = capsys.readouterr().err
+    assert "不能自动升级" in err
+    assert "git pull" in err
+
+
+def test_upgrade_reports_an_offline_pypi(monkeypatch, capsys):
+    def fail():
+        raise cli.upgrade.UpgradeError("无法查询 PyPI: offline")
+
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", fail)
+
+    assert cli.main(["--upgrade"]) == 1
+
+    err = capsys.readouterr().err
+    assert "无法查询 PyPI" in err
+    assert "pip install --upgrade OrzTinyPNG" in err
+
+
+def test_upgrade_reports_a_failing_installer(monkeypatch, capsys):
+    monkeypatch.setattr(cli.upgrade, "installed_version", lambda: "0.1.0")
+    monkeypatch.setattr(cli.upgrade, "fetch_latest", lambda: "0.2.0")
+
+    def fail(method):
+        raise cli.upgrade.UpgradeError("boom")
+
+    monkeypatch.setattr(cli.upgrade, "run_upgrade", fail)
+    _install_method(monkeypatch)
+
+    assert cli.main(["--upgrade", "--yes"]) == 1
+
+    assert "pip install --upgrade OrzTinyPNG" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--yes"], ["--check"]])
+def test_upgrade_only_flags_require_upgrade(monkeypatch, capsys, argv):
+    with pytest.raises(SystemExit) as info:
+        cli.main(argv)
+
+    assert info.value.code == 2
+    assert "--upgrade" in capsys.readouterr().err

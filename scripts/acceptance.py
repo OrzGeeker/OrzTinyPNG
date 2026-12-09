@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -30,6 +31,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 RESOURCES = REPO / "tests" / "resources"
+VERSION = re.search(
+    r'__version__ = "([^"]+)"', (REPO / "orztinypng" / "__init__.py").read_text()
+).group(1)
 
 try:
     from PIL import Image, ImageDraw
@@ -242,7 +246,7 @@ def offline_checks(wm_box):
         quick = run(expect=2).stdout
         assert "用法:" in quick and "tiny photo.jpg -i" in quick
         assert "--clean" in run("-h").stdout
-        assert "tiny 0.1.0" in run("-V").stdout
+        assert "tiny {}".format(VERSION) in run("-V").stdout
 
     check("inspect reports provenance (png/jpg/webp)", inspect_ai)
     check("strip ai: metadata gone, pixels identical", strip_ai)

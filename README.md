@@ -17,6 +17,7 @@ tiny photos -o out           # compress a folder into out/
 tiny photos -o out -d        # dry run: the plan and the quota it will cost
 tiny photo.jpg -i            # what AI provenance does this image carry?
 tiny photos -o clean -c      # local watermark cleanup: no key, no quota
+tiny --upgrade               # upgrade tiny itself (uv/pipx/pip)
 ```
 
 `tiny` with no arguments prints these commands. Local cleaning needs no
@@ -65,6 +66,22 @@ Resolution order: `-k/--app-key` → `TINIFY_API_KEY` → keychain → config fi
 (`~/.config/orztinypng/config.ini`; `--config` or `ORZTINYPNG_CONFIG` moves it).
 Keys are never printed, and writing one store clears the other.
 
+## Upgrade
+
+```bash
+tiny --upgrade            # ask PyPI, then run the right upgrade command
+tiny --upgrade --check    # only show whether a newer release exists
+tiny -U --yes             # script/CI: no prompt
+```
+
+The tool does not rewrite its own files: it detects how it was installed and
+delegates to `uv tool upgrade OrzTinyPNG`, `pipx upgrade OrzTinyPNG`, or
+`python -m pip install --upgrade OrzTinyPNG` in the active virtualenv. Extras
+such as `[visible]` are preserved by uv/pipx. An editable checkout or a system
+Python is reported with instructions instead of being modified. Only
+`--upgrade` contacts PyPI; normal runs never check for updates, and the command
+uses no TinyPNG quota.
+
 ## Usage
 
 ```bash
@@ -91,6 +108,8 @@ tiny photos -o out --resume       # continue an interrupted batch
 | `--resume` / `--state PATH` | skip finished files / where the state lives |
 | `-k, --app-key KEY` | key for this run only |
 | `--init`, `--force`, `--store`, `--config` | key setup (see above) |
+| `-U, --upgrade` | check PyPI and upgrade through uv/pipx/pip |
+| `--check` / `-y, --yes` | with `--upgrade`: only report / skip the confirmation |
 | `-i, --inspect` | report C2PA/Exif/XMP/IPTC/text provenance, change nothing |
 | `-c, --clean` | clean locally only: no TinyPNG call, no API key, no quota |
 | `--strip [MODE]` | drop AI metadata: `ai` (default) or `all` descriptive metadata |

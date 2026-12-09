@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- `tiny --upgrade` (alias `-U`) checks PyPI and upgrades the tool through
+  whoever installed it (`uv tool upgrade`, `pipx upgrade`, or the active
+  virtualenv's `pip`), so package managers keep owning the environment. It never
+  replaces its own files. `--check` only reports the available version and
+  `--yes`/`-y` skips the confirmation for scripts. Editable checkouts and system
+  Pythons are reported with instructions instead of being modified.
+- Normal runs never check for updates in the background: only an explicit
+  `--upgrade` reaches the network, and it spends no API quota.
+- `tiny` with no arguments lists the upgrade command too.
+
 ## 0.1.0
 
 ### Added

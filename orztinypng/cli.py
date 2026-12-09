@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import os
+import shlex
 import sys
 import tempfile
 import threading
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import __version__
+from . import __version__, upgrade
 from .clean import STRIP_LEVELS, CleanOutcome, clean_file
 from .credentials import (
     clear_file_key,
@@ -83,6 +84,9 @@ EXAMPLES
 
   查看图片里的 AI 溯源标记 (C2PA/EXIF/XMP...)
     $ tiny photo.jpg -i
+
+  升级 tiny 自身 (uv/pipx/pip)
+    $ tiny --upgrade
 
   首次使用: 从 https://tinypng.com/developers 获取 Key 并保存
     $ tiny --init
@@ -457,6 +461,23 @@ def build_parser() -> argparse.ArgumentParser:
         dest="app_key",
         metavar="KEY",
         help="本次使用的 API Key (优先于 TINIFY_API_KEY 和配置文件)",
+    )
+    config.add_argument(
+        "-U",
+        "--upgrade",
+        action="store_true",
+        help="检查并升级 tiny 自身 (交给 uv tool / pipx / pip, 不消耗额度)",
+    )
+    config.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="与 --upgrade 一起使用, 跳过确认 (脚本/CI)",
+    )
+    config.add_argument(
+        "--check",
+        action="store_true",
+        help="与 --upgrade 一起使用, 只检查新版本, 不执行升级",
     )
 
     advanced = parser.add_argument_group("进阶选项")
@@ -861,6 +882,7 @@ QUICK_START = """\
   只看计划      tiny photos -o out -d
   本地去水印    tiny photos -o clean -c
   检查溯源标记  tiny photo.jpg -i
+  升级 tiny     tiny --upgrade
 
 全部选项: tiny -h
 """
@@ -908,6 +930,67 @@ def _check_destinations(parser: argparse.ArgumentParser, tasks: List[Task]) -> N
             )
 
 
+def _run_upgrade(args) -> int:
+    """Check PyPI and delegate the upgrade to the installer that owns this copy."""
+    try:
+        current = upgrade.installed_version()
+        latest = upgrade.fetch_latest()
+    except upgrade.UpgradeError as error:
+        print("⚠️  {}".format(error), file=sys.stderr)
+        print(
+            "可手动升级: uv tool upgrade OrzTinyPNG | pipx upgrade OrzTinyPNG | "
+            "pip install --upgrade OrzTinyPNG",
+            file=sys.stderr,
+        )
+        return 1
+
+    print("当前版本: {}  |  PyPI 最新: {}".format(current, latest))
+    if not upgrade.is_newer(latest, current):
+        print("已是最新版本")
+        return 0
+
+    method = upgrade.detect_install_method()
+    if not method.automatic:
+        print("新版本 {} 可用, 但当前环境不能自动升级:".format(latest), file=sys.stderr)
+        print("  {}".format(method.note), file=sys.stderr)
+        return 2
+
+    command = " ".join(shlex.quote(part) for part in method.command)
+    print("将执行: {}".format(command))
+    if args.check:
+        print("(--check: 未执行升级)")
+        return 0
+    if not args.yes:
+        if not _interactive():
+            print(
+                "非交互环境请加 --yes 确认升级, 或加 --check 只检查",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            answer = input("现在升级? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("已取消")
+            return 0
+
+    try:
+        code = upgrade.run_upgrade(method)
+    except upgrade.UpgradeError as error:
+        print("⚠️  {}".format(error), file=sys.stderr)
+        print("可手动执行: {}".format(command), file=sys.stderr)
+        return 1
+    if code == 0:
+        print("升级完成, 重新运行 tiny 即可")
+    else:
+        print(
+            "升级命令失败 (exit {}), 可手动执行: {}".format(code, command),
+            file=sys.stderr,
+        )
+    return code
+
+
 def _run_inspect(targets: List[str]) -> int:
     """Report the provenance metadata of every target; never modifies a file."""
     failures = 0
@@ -927,8 +1010,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if (args.check or args.yes) and not args.upgrade:
+        parser.error("--check/--yes 需要与 --upgrade 一起使用")
     if args.init:
         return _run_init(args)
+    if args.upgrade:
+        return _run_upgrade(args)
     if not args.paths:
         # --clean/--inspect need no key, so do not nag about one.
         _print_quick_start(
