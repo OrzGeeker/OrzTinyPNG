@@ -598,3 +598,117 @@ def test_world_readable_config_warns(fake, image, tmp_path, capsys):
     assert cli.main([str(image()), "--config", str(config), "-n", "1"]) == 0
 
     assert "权限过宽" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------
+# keychain storage
+# ----------------------------------------------------------------------
+class FakeKeyring:
+    def __init__(self):
+        self.store = {}
+        self.fail = False
+
+    def _check(self):
+        if self.fail:
+            raise RuntimeError("keychain locked")
+
+    def get_password(self, service, username):
+        self._check()
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, value):
+        self._check()
+        self.store[(service, username)] = value
+
+    def delete_password(self, service, username):
+        self._check()
+        self.store.pop((service, username), None)
+
+
+@pytest.fixture
+def keychain(monkeypatch):
+    from orztinypng import credentials
+
+    backend = FakeKeyring()
+    monkeypatch.setattr(credentials, "_load_keyring", lambda: backend)
+    return backend
+
+
+def test_init_prefers_the_keychain(keychain, fake, image, tmp_path, capsys):
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "secret-key", "--config", str(config)]) == 0
+
+    out = capsys.readouterr().out
+    assert "系统钥匙串" in out
+    assert "secret-key" not in out
+    assert keychain.store[("orztinypng", "tinypng")] == "secret-key"
+    assert not config.exists()  # nothing plaintext is written
+
+    assert cli.main([str(image()), "--config", str(config), "-n", "1"]) == 0
+    assert len(fake.calls) == 1
+
+
+def test_init_moves_a_plaintext_key_into_the_keychain(keychain, tmp_path, capsys):
+    from orztinypng import credentials
+
+    config = tmp_path / "config.ini"
+    credentials.save_key("old-plaintext", str(config))
+    capsys.readouterr()
+
+    assert cli.main(["--init", "-k", "new-key", "--config", str(config)]) == 0
+
+    assert keychain.store[("orztinypng", "tinypng")] == "new-key"
+    assert not config.exists()
+
+
+def test_init_store_file_drops_the_keychain_entry(keychain, tmp_path, capsys):
+    keychain.store[("orztinypng", "tinypng")] = "old"
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "file-key", "--store", "file", "--config", str(config)]) == 0
+
+    assert ("orztinypng", "tinypng") not in keychain.store
+    assert config.read_text().find("file-key") >= 0
+
+
+def test_init_store_keyring_without_backend_exits_2(tmp_path, capsys):
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "key", "--store", "keyring", "--config", str(config)]) == 2
+
+    assert "系统钥匙串不可用" in capsys.readouterr().err
+    assert not config.exists()
+
+
+def test_help_lists_the_store_option():
+    completed = subprocess.run(
+        [sys.executable, "-m", "orztinypng", "--help"],
+        capture_output=True,
+        encoding="utf-8",
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+    )
+
+    assert "--store" in completed.stdout
+
+
+def test_init_auto_falls_back_to_a_file_when_the_keychain_write_fails(
+    keychain, tmp_path, capsys
+):
+    keychain.fail = True
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "fallback-key", "--config", str(config)]) == 0
+
+    captured = capsys.readouterr()
+    assert "改为保存到配置文件" in captured.err  # warns instead of failing
+    assert "fallback-key" in config.read_text()
+
+
+def test_init_store_keyring_reports_a_platform_hint(keychain, tmp_path, capsys):
+    keychain.fail = True
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "key", "--store", "keyring", "--config", str(config)]) == 2
+
+    assert "系统钥匙串不可用" in capsys.readouterr().err

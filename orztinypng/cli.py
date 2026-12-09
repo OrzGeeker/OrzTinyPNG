@@ -14,10 +14,17 @@ from typing import Dict, List, Optional
 
 from . import __version__
 from .credentials import (
+    clear_file_key,
     config_permission_warning,
+    delete_keyring_key,
+    keyring_available,
+    load_key,
+    load_keyring_key,
     mask_key,
+    KEYRING_SERVICE,
     resolve_config_path,
     save_key,
+    save_keyring_key,
 )
 from .tinypng import (
     MissingAPIKeyError,
@@ -354,6 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="与 --init 一起使用, 覆盖已存在的配置",
     )
     config.add_argument(
+        "--store",
+        choices=("auto", "keyring", "file"),
+        default="auto",
+        help="--init 的保存位置: auto (优先系统钥匙串) / keyring / file",
+    )
+    config.add_argument(
         "--config",
         metavar="PATH",
         default=None,
@@ -555,13 +568,29 @@ def _prompt_api_key() -> Optional[str]:
     return line.strip() or None
 
 
+def _keychain_hint() -> str:
+    if sys.platform == "darwin":
+        return "请确认 macOS 钥匙串已解锁"
+    if os.name == "nt":
+        return "请确认 Windows 凭据管理器可用"
+    return "Linux 需要 Secret Service (gnome-keyring / KWallet)"
+
+
 def _run_init(args) -> int:
-    target = resolve_config_path(args.config)
-    if os.path.exists(target) and not args.force:
-        print(
-            "配置已存在: {}\n如需覆盖请加 --force".format(target), file=sys.stderr
-        )
+    store = args.store
+    if store == "auto":
+        store = "keyring" if keyring_available() else "file"
+
+    # Only the target store counts: a key that lives in the other store is
+    # migrated (and removed there), which is the upgrade path for old installs.
+    if store == "keyring":
+        existing = load_keyring_key() is not None
+    else:
+        existing = load_key(resolve_config_path(args.config)) is not None
+    if existing and not args.force:
+        print("已存在 API Key, 如需覆盖请加 --force", file=sys.stderr)
         return 2
+
     key = (args.app_key or "").strip() or _prompt_api_key()
     if not key:
         print(
@@ -569,7 +598,33 @@ def _run_init(args) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if store == "keyring":
+        if save_keyring_key(key):
+            # never leave a plaintext copy behind
+            clear_file_key(args.config)
+            print(
+                "已保存 API Key {} 到系统钥匙串 (service: {})".format(
+                    mask_key(key), KEYRING_SERVICE
+                )
+            )
+            return 0
+        if args.store == "keyring":
+            print(
+                "系统钥匙串不可用: {}; 可改用 --store file 保存到权限 600 的配置文件".format(
+                    _keychain_hint()
+                ),
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            "⚠️  系统钥匙串不可用 ({}), 改为保存到配置文件".format(_keychain_hint()),
+            file=sys.stderr,
+        )
+
     path = save_key(key, args.config)
+    # a keychain entry would take precedence, so drop it when moving to a file
+    delete_keyring_key()
     print("已保存 API Key {} 到 {}".format(mask_key(key), path))
     if os.name == "posix":
         print("文件权限已设置为 600, 仅当前用户可读")

@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from .credentials import (
+    clear_file_key,
     config_permission_warning,
     default_config_path,
+    delete_keyring_key,
+    keyring_available,
     load_key,
+    load_keyring_key,
     mask_key,
     resolve_config_path,
     resolve_key,
     save_key,
+    save_keyring_key,
 )
 from .tinypng import (
     API_HOST,
@@ -44,13 +49,18 @@ __all__ = [
     "Source",
     "TinyPNG",
     "TinyPNGError",
+    "clear_file_key",
     "config_permission_warning",
     "default_config_path",
+    "delete_keyring_key",
     "is_supported_image",
+    "keyring_available",
     "load_key",
+    "load_keyring_key",
     "mask_key",
     "resolve_config_path",
     "resolve_key",
     "save_key",
+    "save_keyring_key",
     "__version__",
 ]

@@ -30,12 +30,15 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   (case insensitive).
 - Per-image output with sizes and delta:
   `photo.png (49.79KB -> 46.97KB)[-2.82KB]`.
-- `tiny --init`: prompts for the API key (hidden) and saves it once to
-  `~/.config/orztinypng/config.ini`; `--config PATH` / `ORZTINYPNG_CONFIG`
-  relocate the file, `--force` overwrites it.
-- The key is resolved from `-k` → `TINIFY_API_KEY` → config file, and the config
-  file is created with mode `0600` in a `0700` directory. The tool warns when
-  the file is readable by other users and never prints keys.
+- `tiny --init`: prompts for the API key (hidden) and stores it once in the
+  system keychain (macOS Keychain, Windows Credential Manager, Linux Secret
+  Service) via `keyring`; `--store file` forces the `0600` config file instead,
+  `--store auto` is the default. `--config PATH` / `ORZTINYPNG_CONFIG`
+  relocate the file, `--force` overwrites an existing entry.
+- Moving a key into the keychain deletes the plaintext copy, and moving it back
+  to a file deletes the keychain entry, so no stale copy lingers.
+- The key is resolved from `-k` → `TINIFY_API_KEY` → keychain → config file. The
+  tool warns when the file is readable by other users and never prints keys.
 - `MissingAPIKeyError`, raised when no key is available anywhere; the CLI prints
   the setup instructions instead of a traceback.
 - `-d/--dry-run`: list the planned work without an API key and without spending
@@ -63,9 +66,10 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   `--resume` stores its state file in the output directory by default; `-d` is
   a shorthand for `--dry-run`; `--help` groups the options as
   "常用/进阶" and shows a short recipe block.
-- Tests never touch the network: unit tests block sockets, and the real-API
-  tests are opt-in (`pytest -m network` / `make test-live`) and need your own
-  `TINIFY_API_KEY`, since the package ships no key.
+- Tests never touch the network or the real keychain: unit tests block sockets
+  and install a null keyring backend, and the real-API tests are opt-in
+  (`pytest -m network` / `make test-live`) and need your own `TINIFY_API_KEY`,
+  since the package ships no key.
 - The destination is written through a temporary file and `os.replace`, keeping
   the permissions of the replaced file, so an interrupted download can never
   truncate the original image.
@@ -75,6 +79,9 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   output cannot crash on legacy Windows code pages.
 - Minimum Python version is 3.9 (PEP 639 metadata needs `setuptools >= 77`,
   which does not support 3.8).
+- `keyring` is the only runtime dependency now, because it provides the OS
+  keychain backends. It is imported lazily, so running from source without it
+  still works (the CLI then falls back to the `0600` config file).
 
 ### Fixed
 

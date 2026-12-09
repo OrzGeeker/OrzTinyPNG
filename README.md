@@ -5,7 +5,9 @@
 The command line tool for compressing **PNG / JPG / WebP** images with the
 [TinyPNG](https://tinypng.com/) API.
 
-Requires Python 3.9+ and nothing outside the standard library.
+Requires Python 3.9+. The only runtime dependency is
+[`keyring`](https://pypi.org/project/keyring/) (for storing the API key in the
+OS keychain).
 
 ## Installation
 
@@ -39,21 +41,36 @@ The package ships **no** API key. Get a free one at
 picks it up automatically:
 
 ```bash
-tiny --init                 # hidden prompt, saves ~/.config/orztinypng/config.ini
+tiny --init                 # hidden prompt, saved in the OS keychain
 tiny --init < key.txt       # or pipe the key in (scripts/CI)
-tiny --init --force         # overwrite an existing config
+tiny --init --store file    # force a 0600 config file (headless machines)
+tiny --init --force         # overwrite an existing entry
 ```
+
+`--init` writes to the **system keychain** by default:
+
+| OS | Backend |
+| --- | --- |
+| macOS | Keychain |
+| Windows | Credential Manager |
+| Linux | Secret Service (gnome-keyring / KWallet) |
+
+When no keyring backend is usable (servers, containers, CI) it falls back to the
+config file, and `--store file` forces that path. The file lives at
+`~/.config/orztinypng/config.ini` (`%APPDATA%\orztinypng\config.ini` on
+Windows), is created with mode `0600` inside a `0700` directory, and
+`--config PATH` / `ORZTINYPNG_CONFIG` relocate it.
 
 The key is resolved in this order:
 
 1. `-k/--app-key KEY` (only for this run)
 2. `TINIFY_API_KEY` environment variable
-3. the config file, `~/.config/orztinypng/config.ini` by default
-   (`%APPDATA%\orztinypng\config.ini` on Windows), movable with
-   `--config PATH` or `ORZTINYPNG_CONFIG`
+3. the system keychain
+4. the config file
 
-The config file is written with mode `0600` inside a `0700` directory, the tool
-warns when the file is readable by other users, and it never prints keys.
+Writing one store removes the other (`--init` clears the plaintext copy when it
+moves a key into the keychain and vice versa), the tool never prints keys, and
+it warns when the config file is readable by other users.
 
 | Option | Description |
 | --- | --- |
@@ -67,7 +84,8 @@ warns when the file is readable by other users, and it never prints keys.
 | `--resume` | Skip images already written by a previous run |
 | `--state PATH` | State file for `--resume` (default `<output>/.orztinypng-state.json`, or `./.orztinypng-state.json` when compressing in place) |
 | `-k, --app-key KEY` | Use this key for this run only (highest precedence; visible in your shell history) |
-| `--init` / `--force` | Prompt for the key once and save it to the config file; `--force` overwrites an existing one |
+| `--init` / `--force` | Prompt for the key once and save it (keychain by default); `--force` overwrites an existing entry |
+| `--store {auto,keyring,file}` | Where `--init` saves the key: the OS keychain, a `0600` file, or auto-detect |
 | `--config PATH` | Config file location (default `~/.config/orztinypng/config.ini`) |
 | `-V, --version` | Print the version |
 | `-h, --help` | Print the help text |
@@ -134,8 +152,8 @@ $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
 * When the `-o` directory lives inside an input directory, it is excluded from
   the walk, so compressed copies are never compressed a second time.
 * There is no built-in key: every user configures their own with `tiny --init`
-  (or `-k` / `TINIFY_API_KEY`), so publishing the tool cannot burn someone
-  else's quota. `--dry-run` works without any key.
+  (keychain by default), or per run with `-k` / `TINIFY_API_KEY`, so publishing
+  the tool cannot burn someone else's quota. `--dry-run` works without any key.
 
 ### Exit codes
 
