@@ -31,6 +31,8 @@ Every capability of the old Swift CLI is covered by the test suite.
 
 ### Fixed
 
+- `-r scale:W` / `resize(..., method="scale", width=…)` sent `"height": null`,
+  which the API rejects with HTTP 400. Missing dimensions are now omitted.
 - `-k KEY` was treated as a path (the parsed arguments were overwritten).
 - `e.message` crashed on Python 3 when reporting an API error.
 - `twine` was declared as a runtime dependency.

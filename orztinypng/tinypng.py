@@ -293,9 +293,12 @@ class TinyPNG:
         need both.
         """
         ResizeSpec(method, width, height)
-        body = json.dumps(
-            {"resize": {"method": method, "width": width, "height": height}}
-        ).encode("utf-8")
+        resize = {"method": method}
+        if width is not None:
+            resize["width"] = width
+        if height is not None:
+            resize["height"] = height
+        body = json.dumps({"resize": resize}).encode("utf-8")
         status, payload = self._request(url, method="POST", body=body)
         if status != 200:
             raise ServerError("缩放图片失败", status)

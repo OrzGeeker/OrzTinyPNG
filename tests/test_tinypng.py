@@ -162,8 +162,9 @@ def test_resize_sends_the_resize_payload(monkeypatch):
     )
 
     assert out == b"resized"
+    # the API rejects null dimensions, so missing ones must be omitted
     assert json.loads(recorder.last.data.decode()) == {
-        "resize": {"method": "scale", "width": 50, "height": None}
+        "resize": {"method": "scale", "width": 50}
     }
 
 
@@ -357,6 +358,18 @@ def test_compress_file_applies_resize(monkeypatch, tmp_path):
     assert dst.read_bytes() == b"resized"
     assert json.loads(recorder.last.data.decode()) == {
         "resize": {"method": "fit", "width": 100, "height": 50}
+    }
+
+
+def test_resize_omits_the_missing_dimension(monkeypatch):
+    recorder = install(monkeypatch, Recorder(image_bytes(b"resized")))
+
+    TinyPNG(app_key="key").resize(
+        "https://api.tinify.com/output/x.png", method="scale", height=600
+    )
+
+    assert json.loads(recorder.last.data.decode()) == {
+        "resize": {"method": "scale", "height": 600}
     }
 
 
