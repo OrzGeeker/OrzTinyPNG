@@ -17,6 +17,15 @@ Python 3.10+ on macOS, Linux and Windows — one pure-Python wheel, tested on al
 three. The only dependency is [`keyring`](https://pypi.org/project/keyring/).
 On Windows `tiny.exe` is installed as well; without it use `py -m orztinypng`.
 
+If `pip install` reports that no matching distribution was found, `python3` on
+your `PATH` is older than 3.10 (macOS Command Line Tools still ships 3.9). Use an
+explicit interpreter, or let `uv` pick one:
+
+```bash
+python3.13 -m pip install --upgrade OrzTinyPNG
+uv tool install --python 3.13 OrzTinyPNG     # or: pipx install --python 3.13 OrzTinyPNG
+```
+
 ## API key
 
 Create your own at <https://tinypng.com/developers> (free plan: 500
