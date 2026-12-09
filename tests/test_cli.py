@@ -12,7 +12,14 @@ import threading
 import pytest
 
 from orztinypng import cli
-from orztinypng.tinypng import ClientError, Output, ResizeSpec, Result, Source
+from orztinypng.tinypng import (
+    AccountError,
+    ClientError,
+    Output,
+    ResizeSpec,
+    Result,
+    Source,
+)
 
 
 class FakeClient:
@@ -326,6 +333,7 @@ def test_help_lists_every_option():
         assert option in completed.stdout
     for group in ("常用选项", "配置", "进阶选项"):
         assert group in completed.stdout
+    assert "https://tinypng.com/developers" in completed.stdout
 
 
 def test_version_flag(capsys):
@@ -526,6 +534,7 @@ def test_init_saves_the_key_once_and_the_cli_uses_it(fake, image, tmp_path, caps
     out = capsys.readouterr().out
     assert "已保存 API Key" in out
     assert "secret-key" not in out  # never echo the key
+    assert "现在可以直接使用了" in out
     assert config.is_file()
     if os.name == "posix":
         assert os.stat(config).st_mode & 0o777 == 0o600
@@ -578,8 +587,10 @@ def test_missing_key_prints_guidance_and_exits_2(image, monkeypatch, tmp_path, c
     assert cli.main([str(image()), "--config", str(tmp_path / "none.ini")]) == 2
 
     err = capsys.readouterr().err
+    assert "https://tinypng.com/developers" in err
     assert "tiny --init" in err
     assert "TINIFY_API_KEY" in err
+    assert "Dashboard" in err
 
 
 def test_dry_run_needs_no_api_key(image, monkeypatch, tmp_path):
@@ -712,3 +723,37 @@ def test_init_store_keyring_reports_a_platform_hint(keychain, tmp_path, capsys):
     assert cli.main(["--init", "-k", "key", "--store", "keyring", "--config", str(config)]) == 2
 
     assert "系统钥匙串不可用" in capsys.readouterr().err
+
+
+def test_no_arguments_shows_help_and_key_guidance(image, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+
+    assert cli.main(["--config", str(tmp_path / "none.ini")]) == 2
+
+    captured = capsys.readouterr()
+    assert "usage:" in captured.out
+    assert "获取自己的 Key" in captured.err
+    assert "https://tinypng.com/developers" in captured.err
+
+
+def test_no_arguments_with_a_key_only_shows_help(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TINIFY_API_KEY", "configured")
+
+    assert cli.main(["--config", str(tmp_path / "none.ini")]) == 2
+
+    captured = capsys.readouterr()
+    assert "usage:" in captured.out
+    assert "获取自己的 Key" not in captured.err
+
+
+@pytest.mark.parametrize("status, expected", [(401, "tiny --init --force"), (429, "免费额度")])
+def test_account_errors_point_at_the_key_page(fake, image, capsys, status, expected):
+    fake.compress_file = lambda *a, **k: (_ for _ in ()).throw(
+        AccountError("API Key 无效或未授权", status)
+    )
+
+    assert cli.main([str(image("a.png")), "-n", "1", "--retry", "0"]) == 1
+
+    err = capsys.readouterr().err
+    assert "https://tinypng.com/developers" in err
+    assert expected in err

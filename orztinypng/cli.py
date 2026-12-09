@@ -27,6 +27,7 @@ from .credentials import (
     save_keyring_key,
 )
 from .tinypng import (
+    AccountError,
     MissingAPIKeyError,
     ResizeSpec,
     TinyPNG,
@@ -40,12 +41,16 @@ DEFAULT_JOBS = 4
 DEFAULT_STATE_FILE = ".orztinypng-state.json"
 RESIZE_METHODS = ("fit", "cover", "thumb", "scale")
 
+KEY_URL = "https://tinypng.com/developers"
+
 KEY_HELP = """\
-未找到 TinyPNG API Key。免费申请: https://tinypng.com/developers
-  推荐: 一次性保存到本机配置 (之后无需再传)   tiny --init
-  临时: 命令行参数                            tiny ... -k YOUR_KEY
-  或者: 环境变量                              TINIFY_API_KEY=YOUR_KEY tiny ...
-"""
+未找到 TinyPNG API Key。获取自己的 Key (免费额度 500 次/月):
+  1. 打开 {url} , 用邮箱注册/登录
+  2. 在 Dashboard 复制你的 API Key
+  3. 运行 tiny --init 粘贴保存 (输入不回显, 只存本机钥匙串)
+
+也可以用 -k KEY 临时指定, 或设置 TINIFY_API_KEY 环境变量。
+""".format(url=KEY_URL)
 
 EPILOG = """\
 EXAMPLES
@@ -66,8 +71,8 @@ EXAMPLES
   中断后继续, 已完成的文件会被跳过
     $ tiny photos/ -o out --resume
 
-  首次使用: 把 API Key 保存到本机配置, 之后不用再传
-    $ tiny --init
+  首次使用: 先到 https://tinypng.com/developers 获取自己的 API Key
+    $ tiny --init          # 然后粘贴保存一次, 之后不用再传
 
   也可以临时指定 (优先于配置)
     $ tiny photo.jpg -k YOUR_API_KEY
@@ -207,6 +212,7 @@ class TaskOutcome:
     ok: bool
     dst_size: Optional[int] = None
     error: Optional[str] = None
+    hint: Optional[str] = None
     skipped: bool = False
 
 
@@ -462,10 +468,24 @@ def _compress_task(
         return TaskOutcome(
             task=task, ok=True, dst_size=os.path.getsize(task.dst_path)
         )
+    except AccountError as error:
+        return TaskOutcome(
+            task=task, ok=False, error=str(error), hint=_account_error_hint(error)
+        )
     except TinyPNGError as error:
         return TaskOutcome(task=task, ok=False, error=str(error))
     except OSError as error:
         return TaskOutcome(task=task, ok=False, error=str(error))
+
+
+def _account_error_hint(error: AccountError) -> Optional[str]:
+    if error.status == 401:
+        return "请在 {} 确认/获取 API Key, 然后运行 tiny --init --force 重新保存".format(
+            KEY_URL
+        )
+    if error.status == 429:
+        return "免费额度可能已用尽, 详见 {}".format(KEY_URL)
+    return None
 
 
 def _report(outcome: TaskOutcome, total: int, resize: Optional[ResizeSpec]) -> None:
@@ -475,6 +495,8 @@ def _report(outcome: TaskOutcome, total: int, resize: Optional[ResizeSpec]) -> N
         return
     if not outcome.ok:
         print("{} ❌ {}".format(label, outcome.error), file=sys.stderr)
+        if outcome.hint:
+            print("     ↳ {}".format(outcome.hint), file=sys.stderr)
         return
     delta = (outcome.dst_size or 0) - outcome.task.src_size
     line = "{} ({} -> {})[{}]".format(
@@ -561,11 +583,19 @@ def _prompt_api_key() -> Optional[str]:
     """Read a key from the terminal (hidden) or from piped stdin."""
     try:
         if sys.stdin.isatty():
-            return getpass.getpass("TinyPNG API Key (输入不回显): ").strip() or None
+            prompt = "TinyPNG API Key ({} 获取, 输入不回显): ".format(KEY_URL)
+            return getpass.getpass(prompt).strip() or None
         line = sys.stdin.readline()
     except (EOFError, KeyboardInterrupt):
         return None
     return line.strip() or None
+
+
+def key_configured(args) -> bool:
+    """Whether a key is available from the flag, the env or the local stores."""
+    if (args.app_key or "").strip() or os.environ.get("TINIFY_API_KEY", "").strip():
+        return True
+    return bool(load_keyring_key() or load_key(resolve_config_path(args.config)))
 
 
 def _keychain_hint() -> str:
@@ -608,6 +638,7 @@ def _run_init(args) -> int:
                     mask_key(key), KEYRING_SERVICE
                 )
             )
+            print("现在可以直接使用了: tiny <图片或目录>")
             return 0
         if args.store == "keyring":
             print(
@@ -628,6 +659,7 @@ def _run_init(args) -> int:
     print("已保存 API Key {} 到 {}".format(mask_key(key), path))
     if os.name == "posix":
         print("文件权限已设置为 600, 仅当前用户可读")
+    print("现在可以直接使用了: tiny <图片或目录>")
     return 0
 
 
@@ -639,7 +671,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.init:
         return _run_init(args)
     if not args.paths:
-        parser.error("至少需要一个图片路径, 或使用 tiny --init 保存 API Key")
+        parser.print_help()
+        if not key_configured(args):
+            print(file=sys.stderr)
+            print(KEY_HELP, file=sys.stderr)
+        return 2
 
     # `-o` is a directory when it exists as one, ends with a separator, or when
     # more than one image is involved. No trailing slash is required.

@@ -36,9 +36,13 @@ tiny photos -o out -r 1920x1080   # ...and limit the size of the results
 
 ### API key
 
-The package ships **no** API key. Get a free one at
-<https://tinypng.com/developers> and store it once — from then on every run
-picks it up automatically:
+The package ships **no** API key. Get your own once, then every run picks it up
+automatically:
+
+1. Open <https://tinypng.com/developers> and sign in with your email (the free
+   plan includes 500 compressions per month).
+2. Copy your API key from the dashboard.
+3. Store it locally:
 
 ```bash
 tiny --init                 # hidden prompt, saved in the OS keychain
@@ -46,6 +50,10 @@ tiny --init < key.txt       # or pipe the key in (scripts/CI)
 tiny --init --store file    # force a 0600 config file (headless machines)
 tiny --init --force         # overwrite an existing entry
 ```
+
+Running `tiny` without arguments, or running it while no key is configured,
+prints these steps as well. A rejected key (`401`) or an exhausted quota (`429`)
+points at the same page and at `tiny --init --force`.
 
 `--init` writes to the **system keychain** by default:
 

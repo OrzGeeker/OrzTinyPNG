@@ -79,6 +79,11 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   output cannot crash on legacy Windows code pages.
 - Minimum Python version is 3.9 (PEP 639 metadata needs `setuptools >= 77`,
   which does not support 3.8).
+- Onboarding for new users: running `tiny` without arguments, or any run without
+  a configured key, prints the three steps to obtain a key at
+  <https://tinypng.com/developers> (email sign-up, copy it from the dashboard,
+  `tiny --init`). `401`/`429` errors point at the same page and at
+  `tiny --init --force`.
 - `keyring` is the only runtime dependency now, because it provides the OS
   keychain backends. It is imported lazily, so running from source without it
   still works (the CLI then falls back to the `0600` config file).
