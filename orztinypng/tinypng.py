@@ -270,7 +270,7 @@ class TinyPNG:
             data = self.resize(
                 result.output.url, concrete.method, concrete.width, concrete.height
             )
-        _write_atomically(dst_path, data)
+        write_atomically(dst_path, data)
         return result
 
     def download(self, url: str) -> bytes:
@@ -420,7 +420,12 @@ def _error_for_status(status: int, detail: str) -> TinyPNGError:
     return ServerError(message, status)
 
 
-def _write_atomically(path: str, data: bytes) -> None:
+def write_atomically(path: str, data: bytes) -> None:
+    """Write ``data`` next to ``path`` and ``os.replace`` it into place.
+
+    The destination is never truncated by a failed write, missing parent
+    directories are created, and an existing file keeps its mode.
+    """
     directory = os.path.dirname(os.path.abspath(path)) or os.curdir
     os.makedirs(directory, exist_ok=True)
     handle_fd, temp_path = tempfile.mkstemp(

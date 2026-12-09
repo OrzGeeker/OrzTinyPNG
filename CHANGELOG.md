@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.1.0
+
+### Added
+
+- Local AI watermark removal, no API key and no quota spent:
+  - `--inspect` reports C2PA/JUMBF manifests, Exif/XMP/IPTC blocks and
+    Stable Diffusion text chunks.
+  - `--strip [ai|all]` removes them from PNG, JPEG and WebP **losslessly**:
+    only whole container blocks are dropped (PNG chunks, JPEG `APPn` segments,
+    WebP RIFF chunks with the `VP8X` flags repaired), the pixel stream and the
+    ICC profile are copied unchanged. `ai` keeps ordinary camera Exif, `all`
+    drops every descriptive block.
+  - `--erase X,Y,W,H` (repeatable) repaints a visible watermark inside the
+    rectangle, using Telea inpainting when OpenCV is importable and a
+    Pillow-only multi-scale diffusion fill otherwise.
+  - `--clean` runs the local steps without calling TinyPNG, so it works without
+    a key and consumes no compression quota. `--strip`/`--erase` also apply to
+    the compressed output when compressing normally.
+- `visible` extra (`pillow>=10`) for `--erase`; the base install stays pure
+  Python. `--erase` without Pillow exits with `2` and an install hint.
+- Library: `inspect_bytes`/`inspect_file`, `strip_bytes`, `clean_bytes`,
+  `clean_file`, `Region`/`parse_region`, `erase_bytes`, and the
+  `MetadataError`/`EraseError` errors.
+- Tests for the PNG/JPEG/WebP container walkers, the eraser and the new CLI
+  flags, plus synthetic container builders that need no third-party library.
+
+### Verified
+
+- End-to-end acceptance against the real API with a test key: 16/16 checks
+  (inspect, strip ai/all, JPEG/WebP, visible erasing, dry-run, destination
+  guards, compress in place, directory + 50% resize, `--deep`, compress+strip,
+  erase-before-upload, 401 guidance, `--resume`, `--init --store file`), plus
+  the package's own 2 live tests and 240 offline tests.
+- Observation: the API's `Compression-Count` does not grow for repeated
+  identical images (cached responses), so the batch summary reports both that
+  number and this run's request count.
+- `scripts/acceptance.py` / `make accept` / `make accept-live` keep the run
+  reproducible; the live phase reads `TINIFY_API_KEY` only from the environment.
+
+### Changed
+
+- **One compression pass per image by default** (`-n 1`) so the free plan's
+  quota is predictable; `--deep` restores the previous "compress until it stops
+  shrinking" behaviour. `-d/--dry-run` now prints the expected quota cost.
+- Shorter, task-first CLI: `-i/--inspect`, `-c/--clean`, a help screen grouped
+  into 常用选项 / 去水印 / 配置 / 进阶选项, and `tiny` with no arguments prints a
+  four-line quick start instead of the full help.
+- First interactive run without a key asks for it once (hidden input, keychain or
+  `0600` file) and continues; piped/non-tty runs keep the existing guidance.
+- The batch summary shows the account's monthly quota usage (`Compression-Count`;
+  the API does not increment it for repeated identical images) and how many
+  images had metadata removed / regions repainted.
+- Destination checks before spending quota: a changed image format (TinyPNG never
+  converts; `.jpg` and `.jpeg` are the same) and two inputs colliding on one
+  output file are rejected, and a repeated input path is processed once.
+- `-c/--clean` warns that `-r/--resize` and `-n/--deep` are ignored (it never
+  compresses).
+- `tinypng._write_atomically` is now the public `write_atomically` helper, used
+  by both the compressor and the local cleaner.
+
 ## 0.0.7
 
 ### Fixed

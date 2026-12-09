@@ -7,12 +7,14 @@ import getpass
 import json
 import os
 import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __version__
+from .clean import STRIP_LEVELS, CleanOutcome, clean_file
 from .credentials import (
     clear_file_key,
     config_permission_warning,
@@ -26,6 +28,8 @@ from .credentials import (
     save_key,
     save_keyring_key,
 )
+from .erase import EraseError, Region, parse_region, pillow_available
+from .metadata import MetadataError, inspect_file
 from .tinypng import (
     AccountError,
     MissingAPIKeyError,
@@ -52,22 +56,35 @@ KEY_HELP = """\
 也可以用 -k KEY 临时指定, 或设置 TINIFY_API_KEY 环境变量。
 """.format(url=KEY_URL)
 
+ERASE_HELP = """\
+擦除可见水印需要 Pillow (可选依赖):
+  pip install "OrzTinyPNG[visible]"
+  uv tool install "OrzTinyPNG[visible]"
+"""
+
 EPILOG = """\
 EXAMPLES
-  原地压缩 (覆盖原图)
+  压缩 (覆盖原图)
     $ tiny photo.jpg
 
-  写到目录 (自动创建)
+  压缩到目录 (自动创建)
     $ tiny photos -o out
+
+  先看看要花多少次额度, 不调用 API
+    $ tiny photos -o out -d
 
   压缩后缩放
     $ tiny photos -o out -r 1920x1080
     $ tiny photo.jpg -r 50%
 
-  只预览, 不消耗额度
-    $ tiny photos -o out -d
+  本地去水印 (不压缩, 不消耗额度)
+    $ tiny photos -o clean -c
+    $ tiny photo.jpg -c --strip all --erase 800,400,120,60
 
-  首次使用: 先到 https://tinypng.com/developers 获取 Key
+  查看图片里的 AI 溯源标记 (C2PA/EXIF/XMP...)
+    $ tiny photo.jpg -i
+
+  首次使用: 从 https://tinypng.com/developers 获取 Key 并保存
     $ tiny --init
 """
 
@@ -206,6 +223,21 @@ class TaskOutcome:
     error: Optional[str] = None
     hint: Optional[str] = None
     skipped: bool = False
+    detail: Optional[str] = None
+    removed: int = 0
+    erased: int = 0
+
+
+@dataclass(frozen=True)
+class CleanOptions:
+    """Local post-processing: metadata stripping and visible-mark erasing."""
+
+    strip: Optional[str] = None
+    regions: Tuple[Region, ...] = ()
+
+    @property
+    def enabled(self) -> bool:
+        return self.strip is not None or bool(self.regions)
 
 
 @dataclass
@@ -213,12 +245,17 @@ class Totals:
     succeeded: List[TaskOutcome] = field(default_factory=list)
     failed: List[TaskOutcome] = field(default_factory=list)
     skipped: List[TaskOutcome] = field(default_factory=list)
+    cleaned: int = 0
+    erased: int = 0
 
     def add(self, outcome: TaskOutcome) -> None:
         if outcome.skipped:
             self.skipped.append(outcome)
         elif outcome.ok:
             self.succeeded.append(outcome)
+            if outcome.removed:
+                self.cleaned += 1
+            self.erased += outcome.erased
         else:
             self.failed.append(outcome)
 
@@ -320,10 +357,17 @@ def _parse_width_height(method: str, spec: str) -> ResizeSpec:
     )
 
 
+def _region(raw: str) -> Region:
+    try:
+        return parse_region(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tiny",
-        description="使用 TinyPNG API 压缩 PNG/JPG/WebP 图片",
+        description="压缩 PNG/JPG/WebP 图片, 并在本地去除 AI 溯源水印",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -347,6 +391,42 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SPEC",
         help="压缩后缩放: 1920x1080 (等比缩到框内) / 50%% / cover:1920x1080 / thumb:800x600 / scale:800",
     )
+    common.add_argument(
+        "-d",
+        "--dry-run",
+        action="store_true",
+        help="只列出计划和预计消耗的额度, 不调用 API",
+    )
+
+    watermark = parser.add_argument_group("去水印 (本地处理, 不需要 API Key)")
+    watermark.add_argument(
+        "-i",
+        "--inspect",
+        action="store_true",
+        help="只检查 AI 溯源元数据 (C2PA/EXIF/XMP/IPTC/文本块), 不修改文件",
+    )
+    watermark.add_argument(
+        "-c",
+        "--clean",
+        action="store_true",
+        help="只做本地清理 (--strip/--erase), 不压缩, 不消耗额度",
+    )
+    watermark.add_argument(
+        "--strip",
+        nargs="?",
+        const="ai",
+        choices=STRIP_LEVELS,
+        metavar="MODE",
+        help="清除 AI 溯源元数据: ai (仅 AI 相关, 不写 MODE 时的默认值) 或 all (全部描述性元数据)",
+    )
+    watermark.add_argument(
+        "--erase",
+        type=_region,
+        action="append",
+        metavar="X,Y,W,H",
+        help="擦除可见水印所在的矩形区域, 可重复 (需要 Pillow, 见 [visible] 附加依赖)",
+    )
+
     config = parser.add_argument_group("配置")
     config.add_argument(
         "--init",
@@ -385,7 +465,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--number",
         type=_positive_int,
         metavar="N",
-        help="最多压缩 N 轮 (默认重复压到体积不再变小, 每轮消耗 1 次额度)",
+        help="每张最多压缩 N 轮 (默认 1, 每轮消耗 1 次额度)",
+    )
+    advanced.add_argument(
+        "--deep",
+        action="store_true",
+        help="反复压缩直到体积不再变小 (每张多消耗 1-2 次额度; 与 -n 同用时以 -n 为准)",
     )
     advanced.add_argument(
         "-j",
@@ -401,12 +486,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         metavar="N",
         help="失败图片的重试轮数 (默认 1)",
-    )
-    advanced.add_argument(
-        "-d",
-        "--dry-run",
-        action="store_true",
-        help="只列出将要处理的文件, 不调用 API",
     )
     advanced.add_argument(
         "--resume",
@@ -454,20 +533,87 @@ def _compress_task(
     task: Task,
     number: Optional[int],
     resize: Optional[ResizeSpec],
+    clean: CleanOptions,
 ) -> TaskOutcome:
     try:
-        client.compress_file(task.src_path, task.dst_path, number=number, resize=resize)
+        detail, cleaned = _compress_and_clean(client, task, number, resize, clean)
         return TaskOutcome(
-            task=task, ok=True, dst_size=os.path.getsize(task.dst_path)
+            task=task,
+            ok=True,
+            dst_size=os.path.getsize(task.dst_path),
+            detail=detail,
+            removed=len(cleaned.removed) if cleaned else 0,
+            erased=cleaned.erased if cleaned else 0,
         )
     except AccountError as error:
         return TaskOutcome(
             task=task, ok=False, error=str(error), hint=_account_error_hint(error)
         )
-    except TinyPNGError as error:
+    except (TinyPNGError, MetadataError, EraseError) as error:
         return TaskOutcome(task=task, ok=False, error=str(error))
     except OSError as error:
         return TaskOutcome(task=task, ok=False, error=str(error))
+
+
+def _compress_and_clean(
+    client: TinyPNG,
+    task: Task,
+    number: Optional[int],
+    resize: Optional[ResizeSpec],
+    clean: CleanOptions,
+) -> Tuple[Optional[str], Optional[CleanOutcome]]:
+    """Upload, download, then clean; returns the description of the cleaning.
+
+    Visible regions are repainted *before* the upload: TinyPNG then encodes the
+    final pixels once, instead of Pillow re-encoding an already optimised file.
+    """
+    if clean.regions:
+        with tempfile.TemporaryDirectory(prefix="orztinypng-") as directory:
+            staged = os.path.join(directory, os.path.basename(task.src_path))
+            outcome = clean_file(
+                task.src_path,
+                staged,
+                strip=clean.strip,
+                regions=clean.regions,
+            )
+            client.compress_file(
+                staged, task.dst_path, number=number, resize=resize
+            )
+        return _clean_detail(outcome), outcome
+    client.compress_file(task.src_path, task.dst_path, number=number, resize=resize)
+    if clean.strip is None:
+        return None, None
+    outcome = clean_file(task.dst_path, strip=clean.strip)
+    return _clean_detail(outcome), outcome
+
+
+def _clean_task(task: Task, clean: CleanOptions) -> TaskOutcome:
+    """Local-only work item: no API call, no quota."""
+    try:
+        outcome = clean_file(
+            task.src_path, task.dst_path, strip=clean.strip, regions=clean.regions
+        )
+    except (MetadataError, EraseError, OSError) as error:
+        return TaskOutcome(task=task, ok=False, error=str(error))
+    return TaskOutcome(
+        task=task,
+        ok=True,
+        dst_size=os.path.getsize(task.dst_path),
+        detail=_clean_detail(outcome),
+        removed=len(outcome.removed),
+        erased=outcome.erased,
+    )
+
+
+def _clean_detail(outcome: CleanOutcome) -> Optional[str]:
+    parts = []
+    if outcome.removed:
+        parts.append(
+            "清除 {}".format(", ".join(str(finding) for finding in outcome.removed))
+        )
+    if outcome.erased:
+        parts.append("擦除 {} 处".format(outcome.erased))
+    return " [{}]".format("; ".join(parts)) if parts else None
 
 
 def _account_error_hint(error: AccountError) -> Optional[str]:
@@ -499,6 +645,8 @@ def _report(outcome: TaskOutcome, total: int, resize: Optional[ResizeSpec]) -> N
     )
     if resize is not None:
         line += " [{}]".format(resize)
+    if outcome.detail:
+        line += outcome.detail
     print(line)
 
 
@@ -516,23 +664,20 @@ def _finish(
 
 
 def _run_sequential(
-    client: TinyPNG,
+    process: Callable[[Task], TaskOutcome],
     tasks: List[Task],
-    number: Optional[int],
     resize: Optional[ResizeSpec],
     state: Optional[ResumeState],
     totals: Totals,
     total: int,
 ) -> None:
     for task in tasks:
-        outcome = _compress_task(client, task, number, resize)
-        _finish(outcome, state, totals, total, resize)
+        _finish(process(task), state, totals, total, resize)
 
 
 def _run_concurrent(
-    client: TinyPNG,
+    process: Callable[[Task], TaskOutcome],
     tasks: List[Task],
-    number: Optional[int],
     resize: Optional[ResizeSpec],
     state: Optional[ResumeState],
     totals: Totals,
@@ -540,15 +685,16 @@ def _run_concurrent(
     total: int,
 ) -> None:
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {
-            pool.submit(_compress_task, client, task, number, resize): task
-            for task in tasks
-        }
+        futures = {pool.submit(process, task): task for task in tasks}
         for future in as_completed(futures):
             _finish(future.result(), state, totals, total, resize)
 
 
-def _print_summary(totals: Totals, api_calls: Optional[int]) -> None:
+def _print_summary(
+    totals: Totals,
+    api_calls: Optional[int],
+    compression_count: Optional[int] = None,
+) -> None:
     if totals.processed:
         parts = ["完成: {}/{} 张".format(len(totals.succeeded), totals.processed)]
         before, after = totals.before, totals.after
@@ -566,8 +712,14 @@ def _print_summary(totals: Totals, api_calls: Optional[int]) -> None:
         parts.append("失败 {} 张".format(len(totals.failed)))
     if totals.skipped:
         parts.append("跳过 {} 张".format(len(totals.skipped)))
+    if totals.cleaned:
+        parts.append("清理元数据 {} 张".format(totals.cleaned))
+    if totals.erased:
+        parts.append("擦除 {} 处".format(totals.erased))
     if api_calls:
         parts.append("API 压缩 {} 次".format(api_calls))
+    if compression_count is not None:
+        parts.append("本月已用 {} 次额度".format(compression_count))
     print(" | ".join(parts))
 
 
@@ -581,6 +733,42 @@ def _prompt_api_key() -> Optional[str]:
     except (EOFError, KeyboardInterrupt):
         return None
     return line.strip() or None
+
+
+def _interactive() -> bool:
+    """Whether we may prompt: a real terminal, not a pipe or a test capture."""
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError):  # pragma: no cover - exotic streams
+        return False
+
+
+def _offer_key_setup(args) -> bool:
+    """First-run onboarding: ask for the key once and keep going."""
+    print("首次使用需要 TinyPNG API Key (免费额度 500 次/月): {}".format(KEY_URL))
+    key = _prompt_api_key()
+    if not key:
+        print(KEY_HELP, file=sys.stderr)
+        return False
+    store = args.store
+    if store == "auto":
+        store = "keyring" if keyring_available() else "file"
+    if store == "keyring":
+        if save_keyring_key(key):
+            clear_file_key(args.config)
+            print("已保存到系统钥匙串, 继续处理…")
+            return True
+        print(
+            "系统钥匙串不可用: {}; 可用 --init --store file 重试".format(
+                _keychain_hint()
+            ),
+            file=sys.stderr,
+        )
+        return False
+    path = save_key(key, args.config)
+    delete_keyring_key()
+    print("已保存到 {}, 继续处理…".format(path))
+    return True
 
 
 def key_configured(args) -> bool:
@@ -655,6 +843,85 @@ def _run_init(args) -> int:
     return 0
 
 
+def _clean_plan(clean: CleanOptions) -> str:
+    parts = []
+    if clean.strip is not None:
+        parts.append("strip {}".format(clean.strip))
+    if clean.regions:
+        parts.append(
+            "erase {}".format(", ".join(str(region) for region in clean.regions))
+        )
+    return "; ".join(parts)
+
+
+QUICK_START = """\
+用法: tiny <图片或目录> [选项]
+
+  压缩图片      tiny photos -o out
+  只看计划      tiny photos -o out -d
+  本地去水印    tiny photos -o clean -c
+  检查溯源标记  tiny photo.jpg -i
+
+全部选项: tiny -h
+"""
+
+_FORMAT_ALIASES = {"jpg": "jpeg", "jpeg": "jpeg"}
+
+
+def _format_of(path: str) -> str:
+    extension = os.path.splitext(path)[1].lower().lstrip(".")
+    return _FORMAT_ALIASES.get(extension, extension)
+
+
+def _print_quick_start(configured: bool) -> None:
+    print(QUICK_START, end="")
+    if not configured:
+        sys.stdout.flush()  # keep the hint after the commands, even when piped
+        print()
+        print(
+            "首次使用: tiny --init 保存 API Key (免费 500 次/月): {}".format(KEY_URL),
+            file=sys.stderr,
+        )
+
+
+def _check_destinations(parser: argparse.ArgumentParser, tasks: List[Task]) -> None:
+    """Reject two silent footguns: colliding targets and format changes."""
+    seen: Dict[str, Task] = {}
+    for task in tasks:
+        key = os.path.abspath(task.dst_path)
+        if key in seen:
+            parser.error(
+                "多个输入会写到同一个文件: {} (来自 {} 和 {}); "
+                "请分开运行, 或给 -o 指定不同的目录".format(
+                    task.dst_path, seen[key].src_path, task.src_path
+                )
+            )
+        seen[key] = task
+    for task in tasks:
+        if os.path.abspath(task.src_path) == os.path.abspath(task.dst_path):
+            continue
+        source, target = _format_of(task.src_path), _format_of(task.dst_path)
+        if source and target and source != target:
+            parser.error(
+                "TinyPNG 不会转换格式: {} -> {}; 请让输出扩展名与输入一致 "
+                "(.jpg 与 .jpeg 可互换)".format(task.src_path, task.dst_path)
+            )
+
+
+def _run_inspect(targets: List[str]) -> int:
+    """Report the provenance metadata of every target; never modifies a file."""
+    failures = 0
+    for path in targets:
+        try:
+            report = inspect_file(path)
+        except (MetadataError, OSError) as error:
+            print("💥 {}: {}".format(path, error), file=sys.stderr)
+            failures += 1
+            continue
+        print("{} {}".format(path, report.summary()))
+    return 1 if failures else 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _tolerate_console_encoding()
     parser = build_parser()
@@ -663,10 +930,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.init:
         return _run_init(args)
     if not args.paths:
-        parser.print_help()
-        if not key_configured(args):
-            print(file=sys.stderr)
-            print(KEY_HELP, file=sys.stderr)
+        # --clean/--inspect need no key, so do not nag about one.
+        _print_quick_start(
+            configured=key_configured(args) or args.clean or args.inspect
+        )
         return 2
 
     # `-o` is a directory when it exists as one, ends with a separator, or when
@@ -678,9 +945,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         is_directory_target(args.output)
         or len(args.paths) > 1
         or directory_input
+        # a new path without an image extension is a directory: images always
+        # carry one, so `-o out` should create out/, not a file named "out".
+        or (not os.path.exists(args.output) and not is_supported_image(args.output))
     )
     if output_is_dir and os.path.isfile(args.output):
         parser.error("-o/--output 是一个已存在的文件, 但这里需要目录")
+    if (
+        output_is_dir
+        and not os.path.isdir(args.output)
+        and is_supported_image(args.output)
+    ):
+        parser.error(
+            "-o/--output 看起来是文件名, 但这里有多张图片; 请给出目录, 例如 out/"
+        )
     excluded_dir = os.path.abspath(args.output) if output_is_dir else None
 
     targets: List[str] = []
@@ -696,8 +974,38 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         targets.extend(found)
 
+    seen_targets = set()
+    unique_targets: List[str] = []
+    for target in targets:
+        key = os.path.abspath(target)
+        if key in seen_targets:
+            continue
+        seen_targets.add(key)
+        unique_targets.append(target)
+    targets = unique_targets
+
     if not targets:
         return 1 if failures else 0
+
+    clean = CleanOptions(args.strip, tuple(args.erase or ()))
+    if args.inspect:
+        return _run_inspect(targets)
+    if args.clean and args.strip is None:
+        # ``-c`` means "clean locally"; stripping AI provenance is its default,
+        # with or without --erase.
+        clean = CleanOptions("ai", clean.regions)
+    # One pass keeps the quota cost predictable; --deep opts into the old
+    # "compress until it stops shrinking" behaviour (None = no cap).
+    number = args.number if args.number is not None else (None if args.deep else 1)
+    # ``-r`` only applies to the API: a local clean run has nothing to resize.
+    resize_label = None if args.clean else args.resize
+    if args.clean and (args.resize is not None or args.deep or args.number is not None):
+        print(
+            "⚠️  --clean 不压缩: 忽略 -r/--resize 和 -n/--deep", file=sys.stderr
+        )
+    if clean.regions and not pillow_available():
+        print(ERASE_HELP, file=sys.stderr)
+        return 2
 
     tasks = [
         Task(
@@ -709,6 +1017,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         for index, src_path in enumerate(targets, start=1)
     ]
     total = len(tasks)
+    _check_destinations(parser, tasks)
 
     state: Optional[ResumeState] = None
     pending: List[Task] = []
@@ -726,7 +1035,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if state is not None and state.already_done(task.src_path, task.dst_path):
             outcome = TaskOutcome(task=task, ok=True, skipped=True)
             totals.add(outcome)
-            _report(outcome, total, args.resize)
+            _report(outcome, total, resize_label)
         else:
             pending.append(task)
 
@@ -735,27 +1044,53 @@ def main(argv: Optional[List[str]] = None) -> int:
             line = "{} ({}) -> {}".format(
                 _label(task, total), file_size_desc(task.src_size), task.dst_path
             )
-            if args.resize is not None:
-                line += " [{}]".format(args.resize)
+            if resize_label is not None:
+                line += " [{}]".format(resize_label)
+            if clean.enabled:
+                line += " [{}]".format(_clean_plan(clean))
             print(line)
         planned = sum(task.src_size for task in pending)
+        if args.clean:
+            quota = "不消耗"
+        elif number is None:
+            quota = "至少 {} 次 (--deep)".format(len(pending))
+        else:
+            quota = "约 {} 次".format(len(pending) * number)
         print(
-            "待处理 {} 张, 合计 {} (dry-run, 未调用 API)".format(
-                len(pending), file_size_desc(planned)
+            "待处理 {} 张, 合计 {} (dry-run, 未调用 API, 预计消耗额度: {})".format(
+                len(pending), file_size_desc(planned), quota
             )
         )
         return 1 if failures else 0
 
-    try:
-        client = TinyPNG(app_key=args.app_key, config_path=args.config)
-    except MissingAPIKeyError:
-        print(KEY_HELP, file=sys.stderr)
-        return 2
-    warning = config_permission_warning(args.config)
-    if warning:
-        print("⚠️  {}".format(warning), file=sys.stderr)
+    api_calls: Optional[int] = None
+    compression_count: Optional[int] = None
+    if args.clean:
+        process = lambda task: _clean_task(task, clean)  # noqa: E731
+    else:
+        if not key_configured(args) and _interactive():
+            if not _offer_key_setup(args):
+                return 2
+        try:
+            client = TinyPNG(app_key=args.app_key, config_path=args.config)
+        except MissingAPIKeyError:
+            if clean.enabled:
+                print(
+                    "未找到 API Key。只想本地清理请加 -c/--clean, 不需要 Key。",
+                    file=sys.stderr,
+                )
+            print(KEY_HELP, file=sys.stderr)
+            return 2
+        warning = config_permission_warning(args.config)
+        if warning:
+            print("⚠️  {}".format(warning), file=sys.stderr)
+        process = lambda task: _compress_task(  # noqa: E731
+            client, task, number, args.resize, clean
+        )
 
-    for attempt in range(args.retry + 1):
+    # Local cleaning is deterministic: a retry would fail the same way.
+    attempts = 1 if args.clean else args.retry + 1
+    for attempt in range(attempts):
         if not pending:
             break
         if attempt:
@@ -766,24 +1101,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             totals.failed.clear()
         if args.jobs > 1 and len(pending) > 1:
             _run_concurrent(
-                client,
-                pending,
-                args.number,
-                args.resize,
-                state,
-                totals,
-                args.jobs,
-                total,
+                process, pending, resize_label, state, totals, args.jobs, total
             )
         else:
-            _run_sequential(
-                client, pending, args.number, args.resize, state, totals, total
-            )
+            _run_sequential(process, pending, resize_label, state, totals, total)
         pending = [outcome.task for outcome in totals.failed]
 
-    api_calls = client.api_calls
+    if not args.clean:
+        api_calls = client.api_calls
+        compression_count = getattr(client, "compression_count", None)
     if total > 1 or totals.failed or totals.skipped:
-        _print_summary(totals, api_calls)
+        _print_summary(totals, api_calls, compression_count)
     return 0 if not totals.failed and not failures else 1
 
 

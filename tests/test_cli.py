@@ -10,6 +10,7 @@ import sys
 import threading
 
 import pytest
+from builders import ai_png, png_bytes
 
 from orztinypng import cli
 from orztinypng.tinypng import (
@@ -209,14 +210,16 @@ def test_existing_file_output_is_rejected(fake, image, tmp_path, capsys):
     assert existing.read_bytes() == b"keep me"
 
 
-@pytest.mark.parametrize("number", [None, 2])
-def test_number_is_forwarded(fake, image, number):
+@pytest.mark.parametrize(
+    "extra, expected",
+    [([], 1), (["-n", "2"], 2), (["--deep"], None)],
+)
+def test_number_is_forwarded(fake, image, extra, expected):
     src = image(size=1000)
-    argv = [str(src)] + ([] if number is None else ["-n", str(number)])
 
-    assert cli.main(argv) == 0
+    assert cli.main([str(src)] + extra) == 0
 
-    assert fake.calls[0]["number"] == number
+    assert fake.calls[0]["number"] == expected
 
 
 def test_multiple_paths_in_place(fake, image):
@@ -315,7 +318,7 @@ def test_help_lists_every_option():
     )
 
     assert completed.returncode == 0
-    assert "使用 TinyPNG API 压缩" in completed.stdout
+    assert "压缩 PNG/JPG/WebP 图片" in completed.stdout
     for option in (
         "--output",
         "--resize",
@@ -324,14 +327,21 @@ def test_help_lists_every_option():
         "--force",
         "--app-key",
         "--number",
+        "--deep",
         "--jobs",
         "--retry",
         "--dry-run",
         "--resume",
         "--state",
+        "--strip",
+        "--erase",
+        "--clean",
+        "--inspect",
+        "-i",
+        "-c",
     ):
         assert option in completed.stdout
-    for group in ("常用选项", "配置", "进阶选项"):
+    for group in ("常用选项", "配置", "去水印", "进阶选项"):
         assert group in completed.stdout
     assert "https://tinypng.com/developers" in completed.stdout
 
@@ -731,8 +741,8 @@ def test_no_arguments_shows_help_and_key_guidance(image, monkeypatch, tmp_path, 
     assert cli.main(["--config", str(tmp_path / "none.ini")]) == 2
 
     captured = capsys.readouterr()
-    assert "usage:" in captured.out
-    assert "获取自己的 Key" in captured.err
+    assert "用法:" in captured.out
+    assert "tiny --init" in captured.err
     assert "https://tinypng.com/developers" in captured.err
 
 
@@ -742,8 +752,8 @@ def test_no_arguments_with_a_key_only_shows_help(monkeypatch, tmp_path, capsys):
     assert cli.main(["--config", str(tmp_path / "none.ini")]) == 2
 
     captured = capsys.readouterr()
-    assert "usage:" in captured.out
-    assert "获取自己的 Key" not in captured.err
+    assert "用法:" in captured.out
+    assert "首次使用" not in captured.err
 
 
 @pytest.mark.parametrize("status, expected", [(401, "tiny --init --force"), (429, "免费额度")])
@@ -757,3 +767,457 @@ def test_account_errors_point_at_the_key_page(fake, image, capsys, status, expec
     err = capsys.readouterr().err
     assert "https://tinypng.com/developers" in err
     assert expected in err
+
+
+# ----------------------------------------------------------------------
+# watermark removal (local, no API key, no quota)
+# ----------------------------------------------------------------------
+def test_inspect_reports_provenance_without_touching_the_file(
+    fake, tmp_path, capsys
+):
+    src = tmp_path / "ai.png"
+    data = ai_png()
+    src.write_bytes(data)
+
+    assert cli.main([str(src), "--inspect"]) == 0
+
+    out = capsys.readouterr().out
+    assert "AI 溯源标记" in out
+    assert "caBX(C2PA)" in out
+    assert "tEXt:parameters" in out
+    assert fake.calls == []
+    assert src.read_bytes() == data
+
+
+def test_inspect_reports_a_clean_file(fake, tmp_path, capsys):
+    src = tmp_path / "photo.png"
+    src.write_bytes(png_bytes())
+
+    assert cli.main([str(src), "--inspect"]) == 0
+
+    assert "未发现元数据" in capsys.readouterr().out
+
+
+def test_inspect_reports_an_unreadable_file(fake, image, capsys):
+    assert cli.main([str(image()), "--inspect"]) == 1
+
+    assert "💥" in capsys.readouterr().err
+
+
+def test_clean_needs_no_key_and_defaults_to_stripping_ai_metadata(
+    fake, tmp_path, capsys
+):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+    out_dir = tmp_path / "out"
+
+    assert cli.main([str(src), "--clean", "-o", str(out_dir) + os.sep]) == 0
+
+    cleaned = (out_dir / "ai.png").read_bytes()
+    assert b"parameters" not in cleaned
+    assert b"a nice day" in cleaned  # level ai keeps ordinary text
+    assert fake.calls == []
+    out = capsys.readouterr().out
+    assert "清除 tEXt:parameters" in out
+    assert "API 压缩" not in out
+
+
+def test_clean_strip_all_copies_an_unchanged_file(monkeypatch, tmp_path, capsys):
+    src = tmp_path / "photo.png"
+    src.write_bytes(png_bytes())
+    dst = tmp_path / "out" / "photo.png"
+    monkeypatch.setattr(cli, "TinyPNG", lambda **kwargs: pytest.fail("no API"))
+
+    assert cli.main([str(src), "--clean", "--strip", "all", "-o", str(dst)]) == 0
+
+    assert dst.read_bytes() == src.read_bytes()
+
+
+def test_clean_erases_a_visible_region(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (60, 40), (30, 90, 200))
+    ImageDraw.Draw(image).rectangle((20, 10, 40, 30), fill=(250, 20, 20))
+    src = tmp_path / "wm.png"
+    image.save(src)
+    out = tmp_path / "out" / "wm.png"
+    monkeypatch.setattr(cli, "TinyPNG", lambda **kwargs: pytest.fail("no API"))
+
+    argv = [str(src), "--clean", "--erase", "20,10,21,21", "-o", str(out)]
+    assert cli.main(argv) == 0
+
+    red = Image.open(out).convert("RGB").getpixel((30, 20))
+    assert not (red[0] > 150 and red[1] < 120)
+    assert "擦除 1 处" in capsys.readouterr().out
+
+
+def test_erase_without_pillow_exits_with_a_helpful_message(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(cli, "pillow_available", lambda: False)
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "--clean", "--erase", "1,1,2,1"]) == 2
+
+    assert 'pip install "OrzTinyPNG[visible]"' in capsys.readouterr().err
+
+
+def test_invalid_erase_region_exits_with_2(fake, image, capsys):
+    with pytest.raises(SystemExit) as info:
+        cli.main([str(image()), "--clean", "--erase", "1,2,3"])
+
+    assert info.value.code == 2
+    assert capsys.readouterr().err
+
+
+def test_clean_dry_run_prints_the_plan(fake, tmp_path, capsys):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "--clean", "-d"]) == 0
+
+    out = capsys.readouterr().out
+    assert "strip ai" in out
+    assert "未调用 API" in out
+
+
+def test_clean_failure_does_not_stop_following_files(fake, tmp_path, capsys):
+    bad = tmp_path / "a.png"
+    bad.write_bytes(b"not an image")
+    good = tmp_path / "b.png"
+    good.write_bytes(ai_png())
+
+    assert cli.main([str(bad), str(good), "--clean", "-j", "1"]) == 1
+
+    captured = capsys.readouterr()
+    assert "a.png" in captured.err and "无法识别" in captured.err
+    assert "b.png" in captured.out
+    assert bad.read_bytes() == b"not an image"  # left untouched
+
+
+def test_strip_is_applied_to_the_compressed_output(monkeypatch, tmp_path, capsys):
+    compressed = ai_png()
+    calls = []
+
+    class Client:
+        api_calls = 1
+
+        def compress_file(self, src, dst, number=None, resize=None):
+            calls.append(dst)
+            with open(dst, "wb") as handle:
+                handle.write(compressed)
+
+    monkeypatch.setattr(cli, "TinyPNG", lambda **kwargs: Client())
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"x" * 100)
+
+    assert cli.main([str(src), "-n", "1", "--strip", "ai"]) == 0
+
+    data = src.read_bytes()
+    assert b"parameters" not in data
+    assert b"a nice day" in data
+    assert calls == [str(src)]
+    assert "清除 tEXt:parameters" in capsys.readouterr().out
+
+
+def test_erase_happens_before_the_upload(monkeypatch, tmp_path, capsys):
+    """Compressing an already erased image avoids a second lossy re-encode."""
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (60, 40), (30, 90, 200))
+    ImageDraw.Draw(image).rectangle((20, 10, 40, 30), fill=(250, 20, 20))
+    src = tmp_path / "wm.png"
+    image.save(src)
+    uploaded = {}
+
+    class Client:
+        api_calls = 1
+
+        def compress_file(self, src_path, dst, number=None, resize=None):
+            assert src_path.endswith(".png"), src_path
+            with open(src_path, "rb") as handle:
+                uploaded["data"] = handle.read()
+            with open(dst, "wb") as handle:
+                handle.write(uploaded["data"])
+
+    monkeypatch.setattr(cli, "TinyPNG", lambda **kwargs: Client())
+
+    assert cli.main([str(src), "-n", "1", "--erase", "20,10,21,21"]) == 0
+
+    pixel = Image.open(io.BytesIO(uploaded["data"])).convert("RGB").getpixel((30, 20))
+    assert not (pixel[0] > 150 and pixel[1] < 120)
+    assert "擦除 1 处" in capsys.readouterr().out
+
+
+def test_clean_warns_about_an_ignored_resize(fake, tmp_path, capsys):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "--clean", "-r", "50%"]) == 0
+
+    assert "忽略 -r" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------
+# streamlined flow: aliases, quota awareness, safer destinations
+# ----------------------------------------------------------------------
+def test_short_aliases_for_inspect_and_clean(fake, tmp_path, capsys):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+    out = tmp_path / "out" / "ai.png"
+
+    assert cli.main([str(src), "-i"]) == 0
+    first = capsys.readouterr()
+    assert "AI 溯源标记" in first.out
+
+    assert cli.main([str(src), "-c", "-o", str(out)]) == 0
+    assert b"parameters" not in out.read_bytes()
+    assert "清除" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ([], "约 2 次"),
+        (["-n", "3"], "约 6 次"),
+        (["--deep"], "至少 2 次 (--deep)"),
+        (["-c"], "不消耗"),
+    ],
+)
+def test_dry_run_estimates_the_quota(fake, image, capsys, extra, expected):
+    first = image("a.png", 1000)
+    second = image("b.png", 500)
+
+    assert cli.main([str(first), str(second), "-d"] + extra) == 0
+
+    out = capsys.readouterr().out
+    assert expected in out
+    assert "未调用 API" in out
+
+
+def test_format_change_is_rejected(fake, image, tmp_path, capsys):
+    src = image("photo.png")
+
+    with pytest.raises(SystemExit) as info:
+        cli.main([str(src), "-o", str(tmp_path / "photo.jpg")])
+
+    assert info.value.code == 2
+    assert "不会转换格式" in capsys.readouterr().err
+    assert fake.calls == []
+
+
+def test_jpg_and_jpeg_are_the_same_format(fake, image, tmp_path):
+    src = image("photo.jpg", 1000)
+    dst = tmp_path / "out" / "photo.jpeg"
+
+    assert cli.main([str(src), "-o", str(dst), "-n", "1"]) == 0
+
+    assert dst.is_file()
+
+
+def test_colliding_destinations_are_rejected(fake, image, tmp_path, capsys):
+    first = image("a/photo.png", 1000)
+    second = image("b/photo.png", 500)
+
+    with pytest.raises(SystemExit) as info:
+        cli.main([str(first), str(second), "-o", str(tmp_path / "out")])
+
+    assert info.value.code == 2
+    assert "同一个文件" in capsys.readouterr().err
+    assert fake.calls == []
+
+
+def test_summary_reports_the_monthly_quota(fake, image, capsys):
+    fake.compression_count = 123
+
+    assert cli.main([str(image("a.png", 1000)), str(image("b.png", 500))]) == 0
+
+    assert "本月已用 123 次额度" in capsys.readouterr().out
+
+
+def test_summary_reports_cleaning_totals(fake, tmp_path, capsys):
+    first = tmp_path / "a.png"
+    second = tmp_path / "b.png"
+    first.write_bytes(ai_png())
+    second.write_bytes(ai_png())
+
+    assert cli.main([str(first), str(second), "-c"]) == 0
+
+    assert "清理元数据 2 张" in capsys.readouterr().out
+
+
+def test_first_run_prompts_for_the_key_and_continues(
+    fake, image, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.delenv("ORZTINYPNG_CONFIG", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_api_key", lambda: "prompted-key")
+    config = tmp_path / "config.ini"
+
+    assert cli.main([str(image(size=1000)), "-n", "1", "--config", str(config)]) == 0
+
+    assert cli.load_key(str(config)) == "prompted-key"
+    captured = capsys.readouterr()
+    assert "首次使用需要 TinyPNG API Key" in captured.out
+    assert "已保存到" in captured.out
+
+
+def test_first_run_prompt_can_be_abandoned(fake, image, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_api_key", lambda: None)
+    config = tmp_path / "config.ini"
+
+    assert cli.main([str(image()), "--config", str(config)]) == 2
+
+    assert "tiny --init" in capsys.readouterr().err
+    assert not config.exists()
+
+
+def test_clean_and_inspect_never_prompt(fake, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_api_key", lambda: pytest.fail("prompted"))
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "-i"]) == 0
+    assert cli.main([str(src), "-c"]) == 0
+
+
+def test_non_interactive_first_run_keeps_the_guidance(
+    image, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+
+    assert cli.main([str(image()), "--config", str(tmp_path / "none.ini")]) == 2
+
+    assert "https://tinypng.com/developers" in capsys.readouterr().err
+
+
+def test_duplicate_inputs_are_processed_once(fake, image):
+    src = image(size=1000)
+
+    assert cli.main([str(src), str(src), "-n", "1"]) == 0
+
+    assert len(fake.calls) == 1
+
+
+def test_clean_warns_about_the_ignored_compression_options(
+    fake, tmp_path, capsys
+):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "-c", "-n", "2", "--deep", "-r", "50%"]) == 0
+
+    assert "忽略 -r/--resize 和 -n/--deep" in capsys.readouterr().err
+
+
+def test_quick_start_does_not_nag_about_a_key_for_local_commands(
+    monkeypatch, capsys
+):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "key_configured", lambda args: False)
+
+    assert cli.main(["-c"]) == 2
+    assert "首次使用" not in capsys.readouterr().err
+
+    assert cli.main(["-i"]) == 2
+    assert "首次使用" not in capsys.readouterr().err
+
+    assert cli.main([]) == 2
+    assert "首次使用" in capsys.readouterr().err
+
+
+def test_local_clean_does_not_retry_deterministic_failures(
+    fake, tmp_path, capsys
+):
+    bad = tmp_path / "a.png"
+    bad.write_bytes(b"not an image")
+
+    assert cli.main([str(bad), "-c", "--retry", "3"]) == 1
+
+    captured = capsys.readouterr()
+    assert "重试第" not in captured.err
+    assert "无法识别" in captured.err
+
+
+def test_first_run_prompt_explains_an_unavailable_keychain(
+    image, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_api_key", lambda: "prompted-key")
+
+    argv = [
+        str(image()),
+        "--store",
+        "keyring",
+        "--config",
+        str(tmp_path / "config.ini"),
+    ]
+    assert cli.main(argv) == 2
+
+    assert "系统钥匙串不可用" in capsys.readouterr().err
+
+
+def test_first_run_prompt_can_store_the_key_in_the_keychain(
+    fake, image, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_prompt_api_key", lambda: "prompted-key")
+    monkeypatch.setattr(cli, "keyring_available", lambda: True)
+    monkeypatch.setattr(cli, "save_keyring_key", lambda key: key == "prompted-key")
+    monkeypatch.setattr(cli, "clear_file_key", lambda config=None: True)
+
+    config = tmp_path / "config.ini"
+    assert cli.main([str(image()), "--config", str(config)]) == 0
+
+    assert not config.exists()  # never leave a plaintext copy behind
+    assert "已保存到系统钥匙串" in capsys.readouterr().out
+
+
+def test_missing_key_suggests_local_cleaning(image, tmp_path, capsys):
+    assert cli.main([str(image()), "--strip", "--config", str(tmp_path / "x.ini")]) == 2
+
+    assert "-c/--clean" in capsys.readouterr().err
+
+
+def test_clean_dry_run_shows_the_erase_plan(fake, tmp_path, capsys):
+    src = tmp_path / "ai.png"
+    src.write_bytes(ai_png())
+
+    assert cli.main([str(src), "-c", "--erase", "1,1,2,1", "-d"]) == 0
+
+    out = capsys.readouterr().out
+    assert "strip ai" in out and "erase 2x1+1+1" in out
+    assert "不消耗" in out
+    assert src.read_bytes() == ai_png()
+
+
+def test_output_without_an_extension_is_a_directory(fake, image, tmp_path):
+    src = image("photo.jpg", 1000)
+    out = tmp_path / "out"
+
+    assert cli.main([str(src), "-o", str(out), "-n", "1"]) == 0
+
+    assert out.is_dir()
+    assert (out / "photo.jpg").is_file()
+
+
+def test_a_file_name_output_for_a_batch_is_rejected(fake, image, tmp_path, capsys):
+    first = image("a.png", 1000)
+    second = image("b.png", 500)
+
+    with pytest.raises(SystemExit) as info:
+        cli.main([str(first), str(second), "-o", str(tmp_path / "out.png")])
+
+    assert info.value.code == 2
+    assert "请给出目录" in capsys.readouterr().err
+    assert fake.calls == []

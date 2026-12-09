@@ -1,7 +1,8 @@
-"""OrzTinyPNG - compress PNG/JPG/WebP images with the TinyPNG API."""
+"""OrzTinyPNG - compress images with TinyPNG and remove AI watermarks locally."""
 
 from __future__ import annotations
 
+from .clean import STRIP_LEVELS, CleanOutcome, clean_bytes, clean_file
 from .credentials import (
     clear_file_key,
     config_permission_warning,
@@ -15,6 +16,15 @@ from .credentials import (
     resolve_key,
     save_key,
     save_keyring_key,
+)
+from .erase import EraseError, Region, erase_bytes, parse_region, pillow_available
+from .metadata import (
+    Finding,
+    MetadataError,
+    Report,
+    inspect_bytes,
+    inspect_file,
+    strip_bytes,
 )
 from .tinypng import (
     API_HOST,
@@ -33,10 +43,17 @@ from .tinypng import (
     is_supported_image,
 )
 
-__version__ = "0.0.7"
+__version__ = "0.1.0"
 
 __all__ = [
     "API_HOST",
+    "CleanOutcome",
+    "EraseError",
+    "Finding",
+    "MetadataError",
+    "Region",
+    "Report",
+    "STRIP_LEVELS",
     "SUPPORTED_FORMATS",
     "AccountError",
     "ClientError",
@@ -49,18 +66,26 @@ __all__ = [
     "Source",
     "TinyPNG",
     "TinyPNGError",
+    "clean_bytes",
+    "clean_file",
     "clear_file_key",
     "config_permission_warning",
     "default_config_path",
     "delete_keyring_key",
+    "erase_bytes",
+    "inspect_bytes",
+    "inspect_file",
     "is_supported_image",
     "keyring_available",
     "load_key",
     "load_keyring_key",
     "mask_key",
+    "parse_region",
+    "pillow_available",
     "resolve_config_path",
     "resolve_key",
     "save_key",
     "save_keyring_key",
+    "strip_bytes",
     "__version__",
 ]
