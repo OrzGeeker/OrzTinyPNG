@@ -309,9 +309,23 @@ def test_help_lists_every_option():
 
     assert completed.returncode == 0
     assert "使用 TinyPNG API 压缩" in completed.stdout
-    for option in ("--output", "--resize", "--number", "--jobs", "--retry", "--dry-run", "--resume", "--state", "--app-key"):
+    for option in (
+        "--output",
+        "--resize",
+        "--init",
+        "--config",
+        "--force",
+        "--app-key",
+        "--number",
+        "--jobs",
+        "--retry",
+        "--dry-run",
+        "--resume",
+        "--state",
+    ):
         assert option in completed.stdout
-    assert "常用选项" in completed.stdout and "进阶选项" in completed.stdout
+    for group in ("常用选项", "配置", "进阶选项"):
+        assert group in completed.stdout
 
 
 def test_version_flag(capsys):
@@ -500,3 +514,87 @@ def test_output_directory_inside_the_source_is_not_compressed_again(fake, image,
 
     assert cli.main(argv) == 0
     assert len(fake.calls) == 2  # the compressed copy is not a new source
+
+
+# ----------------------------------------------------------------------
+# API key handling
+# ----------------------------------------------------------------------
+def test_init_saves_the_key_once_and_the_cli_uses_it(fake, image, tmp_path, capsys):
+    config = tmp_path / "conf" / "config.ini"
+
+    assert cli.main(["--init", "-k", "secret-key", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "已保存 API Key" in out
+    assert "secret-key" not in out  # never echo the key
+    assert config.is_file()
+    if os.name == "posix":
+        assert os.stat(config).st_mode & 0o777 == 0o600
+
+    assert cli.main([str(image()), "--config", str(config), "-n", "1"]) == 0
+    assert fake.init_kwargs["config_path"] == str(config)
+    assert len(fake.calls) == 1
+
+
+def test_init_reads_the_key_from_stdin(monkeypatch, tmp_path, capsys):
+    config = tmp_path / "config.ini"
+    monkeypatch.setattr(sys, "stdin", io.StringIO("piped-key\n"))
+
+    assert cli.main(["--init", "--config", str(config)]) == 0
+
+    from orztinypng.credentials import load_key
+
+    assert load_key(str(config)) == "piped-key"
+
+
+def test_init_refuses_to_overwrite_without_force(tmp_path, capsys):
+    config = tmp_path / "config.ini"
+
+    assert cli.main(["--init", "-k", "first", "--config", str(config)]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["--init", "-k", "second", "--config", str(config)]) == 2
+    assert "已存在" in capsys.readouterr().err
+
+    assert cli.main(["--init", "-k", "second", "--config", str(config), "--force"]) == 0
+    from orztinypng.credentials import load_key
+
+    assert load_key(str(config)) == "second"
+
+
+def test_init_without_input_fails(monkeypatch, tmp_path, capsys):
+    config = tmp_path / "config.ini"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+
+    assert cli.main(["--init", "--config", str(config)]) == 2
+
+    assert "没有读到 API Key" in capsys.readouterr().err
+    assert not config.exists()
+
+
+def test_missing_key_prints_guidance_and_exits_2(image, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    monkeypatch.delenv("ORZTINYPNG_CONFIG", raising=False)
+
+    assert cli.main([str(image()), "--config", str(tmp_path / "none.ini")]) == 2
+
+    err = capsys.readouterr().err
+    assert "tiny --init" in err
+    assert "TINIFY_API_KEY" in err
+
+
+def test_dry_run_needs_no_api_key(image, monkeypatch, tmp_path):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+
+    assert cli.main([str(image()), "-d", "--config", str(tmp_path / "none.ini")]) == 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions only")
+def test_world_readable_config_warns(fake, image, tmp_path, capsys):
+    config = tmp_path / "config.ini"
+    os.makedirs(config.parent, exist_ok=True)
+    config.write_text("[tinypng]\napi_key = secret\n")
+    os.chmod(config, 0o644)
+
+    assert cli.main([str(image()), "--config", str(config), "-n", "1"]) == 0
+
+    assert "权限过宽" in capsys.readouterr().err

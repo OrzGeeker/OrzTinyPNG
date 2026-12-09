@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+from .credentials import (
+    config_permission_warning,
+    default_config_path,
+    load_key,
+    mask_key,
+    resolve_config_path,
+    resolve_key,
+    save_key,
+)
 from .tinypng import (
     API_HOST,
-    DEFAULT_API_KEY,
     SUPPORTED_FORMATS,
     AccountError,
     ClientError,
     ConnectionError,
+    MissingAPIKeyError,
     Output,
     Result,
     ResizeSpec,
@@ -23,11 +32,11 @@ __version__ = "0.0.6"
 
 __all__ = [
     "API_HOST",
-    "DEFAULT_API_KEY",
     "SUPPORTED_FORMATS",
     "AccountError",
     "ClientError",
     "ConnectionError",
+    "MissingAPIKeyError",
     "Output",
     "Result",
     "ResizeSpec",
@@ -35,6 +44,13 @@ __all__ = [
     "Source",
     "TinyPNG",
     "TinyPNGError",
+    "config_permission_warning",
+    "default_config_path",
     "is_supported_image",
+    "load_key",
+    "mask_key",
+    "resolve_config_path",
+    "resolve_key",
+    "save_key",
     "__version__",
 ]

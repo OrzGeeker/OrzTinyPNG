@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -12,7 +13,14 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import __version__
+from .credentials import (
+    config_permission_warning,
+    mask_key,
+    resolve_config_path,
+    save_key,
+)
 from .tinypng import (
+    MissingAPIKeyError,
     ResizeSpec,
     TinyPNG,
     TinyPNGError,
@@ -24,6 +32,13 @@ FILE_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB", "BB")
 DEFAULT_JOBS = 4
 DEFAULT_STATE_FILE = ".orztinypng-state.json"
 RESIZE_METHODS = ("fit", "cover", "thumb", "scale")
+
+KEY_HELP = """\
+未找到 TinyPNG API Key。免费申请: https://tinypng.com/developers
+  推荐: 一次性保存到本机配置 (之后无需再传)   tiny --init
+  临时: 命令行参数                            tiny ... -k YOUR_KEY
+  或者: 环境变量                              TINIFY_API_KEY=YOUR_KEY tiny ...
+"""
 
 EPILOG = """\
 EXAMPLES
@@ -44,7 +59,10 @@ EXAMPLES
   中断后继续, 已完成的文件会被跳过
     $ tiny photos/ -o out --resume
 
-  用自己的 API Key (https://tinypng.com/developers)
+  首次使用: 把 API Key 保存到本机配置, 之后不用再传
+    $ tiny --init
+
+  也可以临时指定 (优先于配置)
     $ tiny photo.jpg -k YOUR_API_KEY
     $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
 """
@@ -306,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "paths",
-        nargs="+",
+        nargs="*",
         metavar="path",
         help="图片文件或目录, 目录会被递归处理",
     )
@@ -324,13 +342,30 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SPEC",
         help="压缩后缩放: 1920x1080 (等比缩到框内) / 50%% / cover:1920x1080 / thumb:800x600 / scale:800",
     )
-    common.add_argument(
+    config = parser.add_argument_group("配置")
+    config.add_argument(
+        "--init",
+        action="store_true",
+        help="提示输入 TinyPNG API Key 并保存到本机配置 (只需一次)",
+    )
+    config.add_argument(
+        "--force",
+        action="store_true",
+        help="与 --init 一起使用, 覆盖已存在的配置",
+    )
+    config.add_argument(
+        "--config",
+        metavar="PATH",
+        default=None,
+        help="配置文件路径 (默认 ~/.config/orztinypng/config.ini, 或 $ORZTINYPNG_CONFIG)",
+    )
+    config.add_argument(
         "-k",
         "--app-key",
         "--app_key",
         dest="app_key",
         metavar="KEY",
-        help="API Key; 默认读 TINIFY_API_KEY, 再回退到内置 Key",
+        help="本次使用的 API Key (优先于 TINIFY_API_KEY 和配置文件)",
     )
 
     advanced = parser.add_argument_group("进阶选项")
@@ -509,10 +544,47 @@ def _print_summary(totals: Totals, api_calls: Optional[int]) -> None:
     print(" | ".join(parts))
 
 
+def _prompt_api_key() -> Optional[str]:
+    """Read a key from the terminal (hidden) or from piped stdin."""
+    try:
+        if sys.stdin.isatty():
+            return getpass.getpass("TinyPNG API Key (输入不回显): ").strip() or None
+        line = sys.stdin.readline()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return line.strip() or None
+
+
+def _run_init(args) -> int:
+    target = resolve_config_path(args.config)
+    if os.path.exists(target) and not args.force:
+        print(
+            "配置已存在: {}\n如需覆盖请加 --force".format(target), file=sys.stderr
+        )
+        return 2
+    key = (args.app_key or "").strip() or _prompt_api_key()
+    if not key:
+        print(
+            "没有读到 API Key: 可用 tiny --init 交互输入, 或 tiny --init < key.txt 管道输入",
+            file=sys.stderr,
+        )
+        return 2
+    path = save_key(key, args.config)
+    print("已保存 API Key {} 到 {}".format(mask_key(key), path))
+    if os.name == "posix":
+        print("文件权限已设置为 600, 仅当前用户可读")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     _tolerate_console_encoding()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.init:
+        return _run_init(args)
+    if not args.paths:
+        parser.error("至少需要一个图片路径, 或使用 tiny --init 保存 API Key")
 
     # `-o` is a directory when it exists as one, ends with a separator, or when
     # more than one image is involved. No trailing slash is required.
@@ -591,7 +663,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 1 if failures else 0
 
-    client = TinyPNG(app_key=args.app_key)
+    try:
+        client = TinyPNG(app_key=args.app_key, config_path=args.config)
+    except MissingAPIKeyError:
+        print(KEY_HELP, file=sys.stderr)
+        return 2
+    warning = config_permission_warning(args.config)
+    if warning:
+        print("⚠️  {}".format(warning), file=sys.stderr)
+
     for attempt in range(args.retry + 1):
         if not pending:
             break

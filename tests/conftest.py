@@ -3,8 +3,8 @@
 * Every test runs in its own directory, so relative paths (``--state``,
   ``-o``) can never write into the checkout.
 * Any attempt to open a real socket fails loudly: the unit tests use HTTP
-  doubles, and the built-in API key is shared and rate limited, so no test may
-  spend quota by accident. Tests marked with ``@pytest.mark.network`` opt out
+  doubles, and a real API call spends the user's compression quota, so no test
+  may reach the network by accident. Tests marked with ``@pytest.mark.network`` opt out
   and are excluded from the default run (see ``addopts`` in pyproject.toml).
 """
 

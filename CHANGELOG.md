@@ -14,7 +14,7 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   missing, parent directories included). No trailing `/` is required.
 - `-n/--number N`: compress each image at most `N` times.
 - `-k/--app-key` (alias `--app_key`) and the `TINIFY_API_KEY` environment
-  variable. A built-in key is still the last fallback.
+  variable.
 - Several paths per invocation.
 - `-r/--resize METHOD:SPEC`: TinyPNG resize after compression
   (`fit:1920x1080`, `cover:800x600`, `thumb:800x600`, `scale:512`,
@@ -30,6 +30,16 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   (case insensitive).
 - Per-image output with sizes and delta:
   `photo.png (49.79KB -> 46.97KB)[-2.82KB]`.
+- `tiny --init`: prompts for the API key (hidden) and saves it once to
+  `~/.config/orztinypng/config.ini`; `--config PATH` / `ORZTINYPNG_CONFIG`
+  relocate the file, `--force` overwrites it.
+- The key is resolved from `-k` → `TINIFY_API_KEY` → config file, and the config
+  file is created with mode `0600` in a `0700` directory. The tool warns when
+  the file is readable by other users and never prints keys.
+- `MissingAPIKeyError`, raised when no key is available anywhere; the CLI prints
+  the setup instructions instead of a traceback.
+- `-d/--dry-run`: list the planned work without an API key and without spending
+  quota.
 - `orztinypng.TinyPNG` library API: `compress_data`, `compress_url`,
   `compress_file(number=)`, `download`, `resize`, plus `compression_count`.
 - Classified errors (`AccountError`, `ClientError`, `ServerError`,
@@ -54,8 +64,8 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   a shorthand for `--dry-run`; `--help` groups the options as
   "常用/进阶" and shows a short recipe block.
 - Tests never touch the network: unit tests block sockets, and the real-API
-  tests are opt-in (`pytest -m network` / `make test-live`) and refuse the
-  shared built-in key.
+  tests are opt-in (`pytest -m network` / `make test-live`) and need your own
+  `TINIFY_API_KEY`, since the package ships no key.
 - The destination is written through a temporary file and `os.replace`, keeping
   the permissions of the replaced file, so an interrupted download can never
   truncate the original image.
@@ -77,6 +87,9 @@ remain in the git history) and the `orztinypng` formula was dropped from the
 
 ### Removed
 
+- The built-in shared API key. Publishing the tool no longer exposes a usable
+  key: everyone configures their own with `tiny --init`, `-k` or
+  `TINIFY_API_KEY`.
 - `tinify` runtime dependency: the API client is implemented on `urllib`.
 - The Swift edition, its tests, `Package.swift`/`Package.resolved`, `setup.py`,
   `setup.cfg`, `make_env` and `requirements`.

@@ -1,8 +1,8 @@
 """Opt-in tests against the real TinyPNG API.
 
 They are excluded from the default run (``-m 'not network'``) and skipped
-unless ``TINIFY_API_KEY`` holds a personal key: every run consumes compression
-quota and the built-in key is shared, so it is never used here.
+unless ``TINIFY_API_KEY`` holds your own key: every run consumes compression
+quota, and the package ships no key.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import shutil
 
 import pytest
 
-from orztinypng.tinypng import DEFAULT_API_KEY, TinyPNG
+from orztinypng.tinypng import TinyPNG
 
 RESOURCES = os.path.join(os.path.dirname(__file__), "resources")
 API_KEY = os.environ.get("TINIFY_API_KEY", "")
@@ -20,8 +20,8 @@ API_KEY = os.environ.get("TINIFY_API_KEY", "")
 pytestmark = [
     pytest.mark.network,
     pytest.mark.skipif(
-        not API_KEY or API_KEY == DEFAULT_API_KEY,
-        reason="set TINIFY_API_KEY to your own key; the built-in key is shared",
+        not API_KEY,
+        reason="set TINIFY_API_KEY to your own key; the package ships no key",
     ),
 ]
 

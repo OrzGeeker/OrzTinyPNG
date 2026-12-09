@@ -21,11 +21,9 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
-API_HOST = "https://api.tinify.com"
+from .credentials import resolve_key
 
-#: API key baked into the previous releases, still the fallback when neither
-#: ``-k/--app-key`` nor ``TINIFY_API_KEY`` is provided.
-DEFAULT_API_KEY = "MWmX23aKKpW6wsJjVC3gW1YUhh6CDOID"
+API_HOST = "https://api.tinify.com"
 
 SUPPORTED_FORMATS = ("png", "jpg", "jpeg", "webp")
 
@@ -44,6 +42,10 @@ class TinyPNGError(Exception):
         if self.status is None:
             return message
         return f"HTTP {self.status} - {message}"
+
+
+class MissingAPIKeyError(TinyPNGError):
+    """No API key was passed and none is configured on this machine."""
 
 
 class AccountError(TinyPNGError):
@@ -184,8 +186,15 @@ class TinyPNG:
         app_key: Optional[str] = None,
         timeout: float = 60.0,
         retries: int = 2,
+        config_path: Optional[str] = None,
     ) -> None:
-        self.app_key = app_key or os.environ.get("TINIFY_API_KEY") or DEFAULT_API_KEY
+        resolved = resolve_key(app_key, config_path)
+        if not resolved:
+            raise MissingAPIKeyError(
+                "未找到 TinyPNG API Key: 可用 tiny --init 保存一次, "
+                "或通过 -k / TINIFY_API_KEY 传入"
+            )
+        self.app_key = resolved
         self.timeout = timeout
         self.retries = retries
         #: Latest value of the ``Compression-Count`` response header, if seen.

@@ -32,6 +32,29 @@ tiny photos -o out                # compress a folder into out/
 tiny photos -o out -r 1920x1080   # ...and limit the size of the results
 ```
 
+### API key
+
+The package ships **no** API key. Get a free one at
+<https://tinypng.com/developers> and store it once — from then on every run
+picks it up automatically:
+
+```bash
+tiny --init                 # hidden prompt, saves ~/.config/orztinypng/config.ini
+tiny --init < key.txt       # or pipe the key in (scripts/CI)
+tiny --init --force         # overwrite an existing config
+```
+
+The key is resolved in this order:
+
+1. `-k/--app-key KEY` (only for this run)
+2. `TINIFY_API_KEY` environment variable
+3. the config file, `~/.config/orztinypng/config.ini` by default
+   (`%APPDATA%\orztinypng\config.ini` on Windows), movable with
+   `--config PATH` or `ORZTINYPNG_CONFIG`
+
+The config file is written with mode `0600` inside a `0700` directory, the tool
+warns when the file is readable by other users, and it never prints keys.
+
 | Option | Description |
 | --- | --- |
 | `path ...` | One or more image files or directories (directories are walked recursively) |
@@ -43,7 +66,9 @@ tiny photos -o out -r 1920x1080   # ...and limit the size of the results
 | `-d, --dry-run` | Print the planned work without calling the API |
 | `--resume` | Skip images already written by a previous run |
 | `--state PATH` | State file for `--resume` (default `<output>/.orztinypng-state.json`, or `./.orztinypng-state.json` when compressing in place) |
-| `-k, --app-key KEY` | TinyPNG API key. Falls back to `TINIFY_API_KEY`, then to the built-in shared key |
+| `-k, --app-key KEY` | Use this key for this run only (highest precedence; visible in your shell history) |
+| `--init` / `--force` | Prompt for the key once and save it to the config file; `--force` overwrites an existing one |
+| `--config PATH` | Config file location (default `~/.config/orztinypng/config.ini`) |
 | `-V, --version` | Print the version |
 | `-h, --help` | Print the help text |
 
@@ -80,8 +105,9 @@ $ tiny photos -o out -d
 # 8. continue an interrupted batch
 $ tiny photos -o out --resume
 
-# 9. use your own API key (https://tinypng.com/developers)
-$ tiny photo.jpg -k YOUR_API_KEY
+# 9. configure your API key once (https://tinypng.com/developers)
+$ tiny --init
+$ tiny photo.jpg -k YOUR_API_KEY            # one-off override
 $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
 ```
 
@@ -107,8 +133,9 @@ $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
   again while finished ones are skipped.
 * When the `-o` directory lives inside an input directory, it is excluded from
   the walk, so compressed copies are never compressed a second time.
-* The built-in key is a shared key with monthly and per-minute limits. For any
-  real workload use your own key via `-k` or `TINIFY_API_KEY`.
+* There is no built-in key: every user configures their own with `tiny --init`
+  (or `-k` / `TINIFY_API_KEY`), so publishing the tool cannot burn someone
+  else's quota. `--dry-run` works without any key.
 
 ### Exit codes
 
@@ -167,7 +194,8 @@ TINIFY_API_KEY=YOUR_API_KEY .venv/bin/python -m pytest -m network   # or: make t
 ## Migrating from the Homebrew / Swift edition
 
 The Swift binary was distributed through the `orzgeeker/core` Homebrew tap. It
-has been retired, and from `0.0.6` the package is a pure Python implementation:
+has been retired, and from `0.0.6` the package is a pure Python implementation
+that ships no API key (run `tiny --init` once):
 
 ```bash
 brew uninstall orztinypng 2>/dev/null || true   # drop the old Swift binary

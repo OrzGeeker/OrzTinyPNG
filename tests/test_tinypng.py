@@ -10,11 +10,13 @@ import urllib.error
 import pytest
 
 from orztinypng import tinypng
+from orztinypng.credentials import save_key
 from orztinypng.tinypng import (
     API_HOST,
     AccountError,
     ClientError,
     ConnectionError,
+    MissingAPIKeyError,
     ResizeSpec,
     ServerError,
     TinyPNG,
@@ -225,12 +227,20 @@ def test_malformed_response_raises_server_error(monkeypatch):
         TinyPNG(app_key="key", retries=0).compress_data(b"x")
 
 
-def test_api_key_precedence(monkeypatch):
+def test_api_key_resolution_order(monkeypatch, tmp_path):
+    monkeypatch.delenv("TINIFY_API_KEY", raising=False)
+    config = tmp_path / "config.ini"
+    save_key("from-config", str(config))
     monkeypatch.setenv("TINIFY_API_KEY", "from-env")
-    assert TinyPNG().app_key == "from-env"
-    assert TinyPNG(app_key="explicit").app_key == "explicit"
+
+    assert TinyPNG(config_path=str(config)).app_key == "from-env"
+    assert TinyPNG(app_key="explicit", config_path=str(config)).app_key == "explicit"
+
     monkeypatch.delenv("TINIFY_API_KEY")
-    assert TinyPNG().app_key == tinypng.DEFAULT_API_KEY
+    assert TinyPNG(config_path=str(config)).app_key == "from-config"
+
+    with pytest.raises(MissingAPIKeyError):
+        TinyPNG(config_path=str(tmp_path / "missing.ini"))
 
 
 @pytest.mark.parametrize("in_place", [True, False])
@@ -459,6 +469,6 @@ def test_a_failing_write_removes_the_temporary_file(monkeypatch, tmp_path):
 
 
 def test_the_suite_cannot_reach_the_network():
-    """Guard against accidentally spending the shared built-in API quota."""
+    """Guard against accidentally spending real API quota."""
     with pytest.raises(RuntimeError, match="must not touch the network"):
         socket.create_connection(("127.0.0.1", 9), timeout=0.1)
