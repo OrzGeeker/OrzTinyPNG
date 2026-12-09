@@ -11,10 +11,13 @@ from orztinypng import credentials
 
 def test_config_path_defaults_and_overrides(monkeypatch, tmp_path):
     monkeypatch.delenv(credentials.ENV_CONFIG, raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert credentials.default_config_path() == str(
-        tmp_path / "xdg" / "orztinypng" / "config.ini"
-    )
+    if os.name == "nt":
+        monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+        expected = tmp_path / "appdata" / "orztinypng" / "config.ini"
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        expected = tmp_path / "xdg" / "orztinypng" / "config.ini"
+    assert credentials.default_config_path() == str(expected)
 
     monkeypatch.setenv(credentials.ENV_CONFIG, str(tmp_path / "env.ini"))
     assert credentials.default_config_path() == str(tmp_path / "env.ini")
