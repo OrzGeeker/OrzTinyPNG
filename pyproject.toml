@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "OrzTinyPNG"
-version = "0.0.6"
+version = "0.0.7"
 description = "A command line tool for compressing PNG/JPG/WebP images with the TinyPNG API"
 readme = "README.md"
 license = "MIT"

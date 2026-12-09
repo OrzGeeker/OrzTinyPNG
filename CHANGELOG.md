@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.7
+
+### Fixed
+
+- `-r scale:512` (and `resize(..., method="scale", width=…)`) sent
+  `"height": null`, which TinyPNG rejects with `HTTP 400`; missing dimensions
+  are now omitted from the request.
+- The live webp test required the output to be smaller, which does not hold for
+  already optimal files.
+
 ## 0.0.6
 
 Single Python implementation; the Swift edition and its packaging were removed.
