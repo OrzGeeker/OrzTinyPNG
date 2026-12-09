@@ -199,19 +199,19 @@ class TinyPNG:
     # ------------------------------------------------------------------
     def compress_data(self, image_data: bytes) -> Result:
         """Compress raw image bytes."""
-        status, payload = self._request(
+        _, payload = self._request(
             "/shrink",
             method="POST",
             body=image_data,
             content_type="application/octet-stream",
         )
-        return self._parse_result(status, payload)
+        return self._parse_result(payload)
 
     def compress_url(self, image_url: str) -> Result:
         """Compress an image that is reachable over the network."""
         body = json.dumps({"source": {"url": image_url}}).encode("utf-8")
-        status, payload = self._request("/shrink", method="POST", body=body)
-        return self._parse_result(status, payload)
+        _, payload = self._request("/shrink", method="POST", body=body)
+        return self._parse_result(payload)
 
     def compress_file(
         self,
@@ -240,8 +240,6 @@ class TinyPNG:
                     "/".join(SUPPORTED_FORMATS),
                 )
             )
-        if resize is not None:
-            resize.validate()
         with open(src_path, "rb") as handle:
             payload = handle.read()
 
@@ -345,7 +343,7 @@ class TinyPNG:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 payload = response.read()
                 self._track_compression_count(response)
-                return _status_of(response), payload
+                return response.status, payload
         except urllib.error.HTTPError as error:
             raise _error_for_status(error.code, _read_error_body(error)) from None
         except urllib.error.URLError as error:
@@ -354,10 +352,7 @@ class TinyPNG:
             raise ConnectionError("网络请求失败: {}".format(error)) from None
 
     def _track_compression_count(self, response) -> None:
-        headers = getattr(response, "headers", None)
-        if headers is None:
-            return
-        raw = headers.get("Compression-Count")
+        raw = response.headers.get("Compression-Count")
         if raw is None:
             return
         try:
@@ -365,23 +360,14 @@ class TinyPNG:
         except (TypeError, ValueError):
             pass
 
-    def _parse_result(self, status: int, payload: bytes) -> Result:
-        if status not in (200, 201):
-            raise ServerError("压缩图片失败", status)
+    def _parse_result(self, payload: bytes) -> Result:
         try:
             result = Result.from_json(json.loads(payload.decode("utf-8")))
         except (KeyError, TypeError, ValueError):
-            raise ServerError("无法解析 TinyPNG 返回的数据", status) from None
+            raise ServerError("无法解析 TinyPNG 返回的数据") from None
         with self._lock:
             self.api_calls += 1
         return result
-
-
-def _status_of(response) -> int:
-    status = getattr(response, "status", None)
-    if status is None:
-        status = response.getcode()
-    return int(status)
 
 
 def _read_error_body(error: "urllib.error.HTTPError") -> str:

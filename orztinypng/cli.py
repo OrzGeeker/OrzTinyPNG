@@ -136,18 +136,15 @@ class ResumeState:
 
     def already_done(self, src_path: str, dst_path: str) -> bool:
         entry = self._entries.get(self._key(src_path))
-        if not isinstance(entry, dict) or not os.path.isfile(dst_path):
-            return False
-        if entry.get("dst") != os.path.abspath(dst_path):
+        if not isinstance(entry, dict) or entry.get("dst") != os.path.abspath(dst_path):
             return False
         try:
-            stat = os.stat(dst_path)
+            return (
+                entry.get("dst_size") == os.stat(dst_path).st_size
+                and entry.get("src_mtime_ns") == os.stat(src_path).st_mtime_ns
+            )
         except OSError:
             return False
-        return (
-            entry.get("dst_size") == stat.st_size
-            and entry.get("src_mtime_ns") == os.stat(src_path).st_mtime_ns
-        )
 
     def mark_done(self, src_path: str, dst_path: str) -> None:
         """Record a finished file (called after the file has been written)."""
@@ -161,9 +158,7 @@ class ResumeState:
             self._save()
 
     def _save(self) -> None:
-        directory = os.path.dirname(os.path.abspath(self.path))
-        if directory:
-            os.makedirs(directory, exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         temp_path = "{}.tmp".format(self.path)
         with open(temp_path, "w", encoding="utf-8") as handle:
             json.dump(self._entries, handle, indent=2, sort_keys=True)
@@ -220,34 +215,28 @@ class Totals:
 # ----------------------------------------------------------------------
 # argument parsing
 # ----------------------------------------------------------------------
-def _positive_int(raw: str) -> int:
+def _integer(raw: str, minimum: int, label: str) -> int:
     try:
         value = int(raw)
     except ValueError:
-        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
-    if value < 1:
-        raise argparse.ArgumentTypeError("必须是正整数: {!r}".format(raw))
+        value = minimum - 1
+    if value < minimum:
+        raise argparse.ArgumentTypeError(
+            "{} 必须是 >= {} 的整数: {!r}".format(label, minimum, raw)
+        )
     return value
+
+
+def _positive_int(raw: str) -> int:
+    return _integer(raw, 1, "数量")
 
 
 def _non_negative_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError:
-        raise argparse.ArgumentTypeError("必须是非负整数: {!r}".format(raw))
-    if value < 0:
-        raise argparse.ArgumentTypeError("必须是非负整数: {!r}".format(raw))
-    return value
+    return _integer(raw, 0, "次数")
 
 
 def _dimension(raw: str, label: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError:
-        raise argparse.ArgumentTypeError("{} 必须是正整数: {!r}".format(label, raw))
-    if value <= 0:
-        raise argparse.ArgumentTypeError("{} 必须是正整数: {!r}".format(label, raw))
-    return value
+    return _integer(raw, 1, label)
 
 
 def parse_resize(raw: str) -> ResizeSpec:
@@ -292,9 +281,7 @@ def parse_resize(raw: str) -> ResizeSpec:
         )
     if width_part:
         return ResizeSpec(method, width=_dimension(width_part, "宽度"))
-    if height_part:
-        return ResizeSpec(method, height=_dimension(height_part, "高度"))
-    raise argparse.ArgumentTypeError("scale 需要宽度或高度, 例如 scale:800")
+    return ResizeSpec(method, height=_dimension(height_part, "高度"))
 
 
 def _parse_width_height(method: str, spec: str) -> ResizeSpec:
@@ -303,14 +290,11 @@ def _parse_width_height(method: str, spec: str) -> ResizeSpec:
         raise argparse.ArgumentTypeError(
             "需要宽和高, 例如 1920x1080 (或 {}:1920x1080)".format(method)
         )
-    try:
-        return ResizeSpec(
-            method,
-            width=_dimension(width_part, "宽度"),
-            height=_dimension(height_part, "高度"),
-        )
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error))
+    return ResizeSpec(
+        method,
+        width=_dimension(width_part, "宽度"),
+        height=_dimension(height_part, "高度"),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -456,6 +440,19 @@ def _report(outcome: TaskOutcome, total: int, resize: Optional[ResizeSpec]) -> N
     print(line)
 
 
+def _finish(
+    outcome: TaskOutcome,
+    state: Optional[ResumeState],
+    totals: Totals,
+    total: int,
+    resize: Optional[ResizeSpec],
+) -> None:
+    if outcome.ok and state is not None:
+        state.mark_done(outcome.task.src_path, outcome.task.dst_path)
+    totals.add(outcome)
+    _report(outcome, total, resize)
+
+
 def _run_sequential(
     client: TinyPNG,
     tasks: List[Task],
@@ -467,10 +464,7 @@ def _run_sequential(
 ) -> None:
     for task in tasks:
         outcome = _compress_task(client, task, number, resize)
-        if outcome.ok and state is not None:
-            state.mark_done(task.src_path, task.dst_path)
-        totals.add(outcome)
-        _report(outcome, total, resize)
+        _finish(outcome, state, totals, total, resize)
 
 
 def _run_concurrent(
@@ -489,11 +483,7 @@ def _run_concurrent(
             for task in tasks
         }
         for future in as_completed(futures):
-            outcome = future.result()
-            if outcome.ok and state is not None:
-                state.mark_done(outcome.task.src_path, outcome.task.dst_path)
-            totals.add(outcome)
-            _report(outcome, total, resize)
+            _finish(future.result(), state, totals, total, resize)
 
 
 def _print_summary(totals: Totals, api_calls: Optional[int]) -> None:
@@ -600,9 +590,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
         )
         return 1 if failures else 0
-
-    if failures and not pending:
-        return 1
 
     client = TinyPNG(app_key=args.app_key)
     for attempt in range(args.retry + 1):

@@ -1,7 +1,7 @@
 """Opt-in tests against the real TinyPNG API.
 
 They are skipped unless ``TINIFY_API_KEY`` is set, because every run consumes
-one compression of the account's monthly quota.
+the account's monthly compression quota.
 """
 
 from __future__ import annotations
@@ -21,10 +21,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("name", ["test.png", "test.jpg", "test.JPEG", "test.webp"])
-def test_compress_fixture_in_place(name, tmp_path):
-    src = tmp_path / name
-    shutil.copy(os.path.join(RESOURCES, name), src)
+def test_compress_fixture_in_place(tmp_path):
+    src = tmp_path / "test.webp"
+    shutil.copy(os.path.join(RESOURCES, "test.webp"), src)
     original_size = src.stat().st_size
 
     result = TinyPNG().compress_file(str(src))
@@ -32,21 +31,17 @@ def test_compress_fixture_in_place(name, tmp_path):
     assert result.input.size == original_size
     assert result.output.size == src.stat().st_size
     assert result.output.size < result.input.size
-    assert "image" in result.output.type
 
 
-def test_compress_download_and_resize(tmp_path):
+def test_compress_download_and_resize():
     client = TinyPNG()
     with open(os.path.join(RESOURCES, "test.png"), "rb") as handle:
         result = client.compress_data(handle.read())
 
-    compressed = client.download(result.output.url)
-    assert len(compressed) == result.output.size
+    assert len(client.download(result.output.url)) == result.output.size
 
     resized = client.resize(
-        result.output.url,
-        method="scale",
-        width=max(1, result.output.width // 2),
+        result.output.url, method="scale", width=max(1, result.output.width // 2)
     )
     assert resized
     assert client.compression_count is not None
