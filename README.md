@@ -107,6 +107,8 @@ $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
   again while finished ones are skipped.
 * When the `-o` directory lives inside an input directory, it is excluded from
   the walk, so compressed copies are never compressed a second time.
+* The built-in key is a shared key with monthly and per-minute limits. For any
+  real workload use your own key via `-k` or `TINIFY_API_KEY`.
 
 ### Exit codes
 
@@ -148,8 +150,9 @@ rejected), `ServerError`, `ConnectionError`.
 ## Development
 
 ```bash
-make env     # create .venv and install the package in editable mode with dev extras
-make test    # run the test suite (no network, no API key needed)
+make env       # create .venv and install the package in editable mode with dev extras
+make test      # unit tests: no network, no API key, no quota
+make test-live # the opt-in real-API tests (needs your own TINIFY_API_KEY)
 make build   # build sdist + wheel into dist/
 make publish # build and upload to PyPI
 ```
@@ -158,7 +161,7 @@ The unit tests mock all HTTP traffic. To additionally run the opt-in tests
 against the real API (they consume quota):
 
 ```bash
-TINIFY_API_KEY=YOUR_API_KEY .venv/bin/python -m pytest tests/test_integration.py
+TINIFY_API_KEY=YOUR_API_KEY .venv/bin/python -m pytest -m network   # or: make test-live
 ```
 
 ## Migrating from the Homebrew / Swift edition

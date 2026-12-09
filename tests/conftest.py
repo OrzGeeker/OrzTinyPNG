@@ -1,24 +1,46 @@
-"""Shared test setup: never write into the repository working tree."""
+"""Shared test setup.
+
+* Every test runs in its own directory, so relative paths (``--state``,
+  ``-o``) can never write into the checkout.
+* Any attempt to open a real socket fails loudly: the unit tests use HTTP
+  doubles, and the built-in API key is shared and rate limited, so no test may
+  spend quota by accident. Tests marked with ``@pytest.mark.network`` opt out
+  and are excluded from the default run (see ``addopts`` in pyproject.toml).
+"""
 
 from __future__ import annotations
 
 import os
+import socket
 
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+NETWORK_MESSAGE = (
+    "tests must not touch the network: use the HTTP doubles in "
+    "tests/test_tinypng.py, or mark the test with @pytest.mark.network"
+)
+
+
+def _blocked(*args, **kwargs):
+    raise RuntimeError(NETWORK_MESSAGE)
+
 
 @pytest.fixture(autouse=True)
 def isolate_cwd(tmp_path, monkeypatch):
-    """Run every test in its own directory.
-
-    Some CLI paths (``--state``, relative ``-o`` targets) resolve against the
-    current directory; running them in ``tmp_path`` keeps the checkout clean.
-    ``PYTHONPATH`` keeps ``python -m orztinypng`` importable from there.
-    """
+    """Run the test in ``tmp_path`` and keep the package importable from there."""
     monkeypatch.chdir(tmp_path)
     pythonpath = os.environ.get("PYTHONPATH")
     monkeypatch.setenv(
         "PYTHONPATH", os.pathsep.join(filter(None, [REPO_ROOT, pythonpath]))
     )
+
+
+@pytest.fixture(autouse=True)
+def block_network(request, monkeypatch):
+    """Make accidental API calls (and quota usage) impossible."""
+    if request.node.get_closest_marker("network"):
+        return
+    monkeypatch.setattr(socket, "socket", _blocked)
+    monkeypatch.setattr(socket, "create_connection", _blocked)

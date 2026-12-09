@@ -34,4 +34,6 @@ packages = ["orztinypng"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# Real API tests are opt-in: run them with `pytest -m network`.
+addopts = "-q -m 'not network'"
+markers = ["network: talks to the real TinyPNG API and spends compression quota"]

@@ -1,7 +1,8 @@
 """Opt-in tests against the real TinyPNG API.
 
-They are skipped unless ``TINIFY_API_KEY`` is set, because every run consumes
-the account's monthly compression quota.
+They are excluded from the default run (``-m 'not network'``) and skipped
+unless ``TINIFY_API_KEY`` holds a personal key: every run consumes compression
+quota and the built-in key is shared, so it is never used here.
 """
 
 from __future__ import annotations
@@ -11,14 +12,18 @@ import shutil
 
 import pytest
 
-from orztinypng.tinypng import TinyPNG
+from orztinypng.tinypng import DEFAULT_API_KEY, TinyPNG
 
 RESOURCES = os.path.join(os.path.dirname(__file__), "resources")
+API_KEY = os.environ.get("TINIFY_API_KEY", "")
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("TINIFY_API_KEY"),
-    reason="set TINIFY_API_KEY to run the tests against the real API",
-)
+pytestmark = [
+    pytest.mark.network,
+    pytest.mark.skipif(
+        not API_KEY or API_KEY == DEFAULT_API_KEY,
+        reason="set TINIFY_API_KEY to your own key; the built-in key is shared",
+    ),
+]
 
 
 def test_compress_fixture_in_place(tmp_path):
@@ -26,7 +31,7 @@ def test_compress_fixture_in_place(tmp_path):
     shutil.copy(os.path.join(RESOURCES, "test.webp"), src)
     original_size = src.stat().st_size
 
-    result = TinyPNG().compress_file(str(src))
+    result = TinyPNG(app_key=API_KEY).compress_file(str(src))
 
     assert result.input.size == original_size
     assert result.output.size == src.stat().st_size
@@ -34,7 +39,7 @@ def test_compress_fixture_in_place(tmp_path):
 
 
 def test_compress_download_and_resize():
-    client = TinyPNG()
+    client = TinyPNG(app_key=API_KEY)
     with open(os.path.join(RESOURCES, "test.png"), "rb") as handle:
         result = client.compress_data(handle.read())
 

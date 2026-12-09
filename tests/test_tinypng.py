@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import urllib.error
 
 import pytest
@@ -455,3 +456,9 @@ def test_a_failing_write_removes_the_temporary_file(monkeypatch, tmp_path):
 
     assert src.read_bytes() == b"original"
     assert not list(tmp_path.glob(".tinypng-*"))
+
+
+def test_the_suite_cannot_reach_the_network():
+    """Guard against accidentally spending the shared built-in API quota."""
+    with pytest.raises(RuntimeError, match="must not touch the network"):
+        socket.create_connection(("127.0.0.1", 9), timeout=0.1)

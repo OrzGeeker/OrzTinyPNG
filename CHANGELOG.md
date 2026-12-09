@@ -53,6 +53,9 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   `--resume` stores its state file in the output directory by default; `-d` is
   a shorthand for `--dry-run`; `--help` groups the options as
   "常用/进阶" and shows a short recipe block.
+- Tests never touch the network: unit tests block sockets, and the real-API
+  tests are opt-in (`pytest -m network` / `make test-live`) and refuse the
+  shared built-in key.
 - The destination is written through a temporary file and `os.replace`, keeping
   the permissions of the replaced file, so an interrupted download can never
   truncate the original image.
