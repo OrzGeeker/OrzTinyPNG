@@ -33,7 +33,7 @@ Issues = "https://github.com/OrzGeeker/OrzTinyPNG/issues"
 tiny = "orztinypng.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2", "build>=1.6", "twine>=7.0"]
+dev = ["pytest>=9.2", "build>=1.6.1", "twine>=7.0"]
 
 [tool.setuptools]
 packages = ["orztinypng"]
