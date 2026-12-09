@@ -13,7 +13,7 @@ tiny photos -o out -r 1920x1080  # compress and fit into 1920x1080
 
 ## Install
 
-Python 3.9+ on macOS, Linux and Windows — one pure-Python wheel, tested on all
+Python 3.10+ on macOS, Linux and Windows — one pure-Python wheel, tested on all
 three. The only dependency is [`keyring`](https://pypi.org/project/keyring/).
 On Windows `tiny.exe` is installed as well; without it use `py -m orztinypng`.
 

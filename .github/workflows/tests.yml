@@ -18,19 +18,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Explicit entries: older interpreters are not available on the newest
-        # runner images (e.g. no python 3.9 on ubuntu 26.04, none on arm64 macOS).
+        # Explicit entries: the oldest supported interpreter is not always
+        # available on the newest runner images.
         include:
-          - { os: ubuntu-22.04, python: "3.9" }
           - { os: ubuntu-latest, python: "3.10" }
           - { os: ubuntu-latest, python: "3.11" }
           - { os: ubuntu-latest, python: "3.12" }
           - { os: ubuntu-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.14" }
           - { os: macos-latest, python: "3.13" }
-          - { os: windows-latest, python: "3.9" }
-          - { os: windows-latest, python: "3.12" }
-          - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.10" }
+          - { os: windows-latest, python: "3.14" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

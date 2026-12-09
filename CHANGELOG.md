@@ -26,7 +26,8 @@ Every capability of the old Swift CLI is covered by the test suite.
   stop as soon as a pass stops helping. A bigger result is never written.
 - Output is atomic and keeps the file mode; a failing image no longer aborts the
   batch.
-- Minimum Python version is 3.9; `keyring` is the only runtime dependency.
+- Minimum Python version is 3.10; `keyring>=25.7` is the only runtime
+  dependency, and the dev tooling was updated to its latest releases.
 
 ### Fixed
 
