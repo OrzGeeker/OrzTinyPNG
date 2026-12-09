@@ -521,3 +521,37 @@ def test_resize_spec_str():
     assert str(ResizeSpec("fit", 800, 600)) == "fit:800x600"
     assert str(ResizeSpec("scale", width=800)) == "scale:800"
     assert str(ResizeSpec("scale", height=600)) == "scale:x600"
+
+
+def test_percent_resize_is_resolved_from_the_compressed_size(monkeypatch, tmp_path):
+    recorder = install(
+        monkeypatch,
+        Recorder(
+            FakeResponse(201, payload(1000, 500)),
+            FakeResponse(200, b"compressed"),
+            FakeResponse(200, b"resized"),
+        ),
+    )
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"x" * 1000)
+
+    TinyPNG(app_key="key", retries=0).compress_file(
+        str(src), number=1, resize=ResizeSpec(percent=50)
+    )
+
+    request = recorder.requests[-1]
+    assert json.loads(request.data.decode()) == {
+        "resize": {"method": "fit", "width": 5, "height": 5}
+    }
+    assert str(ResizeSpec(percent=50)) == "50%"
+
+
+@pytest.mark.parametrize("percent", [0, 101, -5])
+def test_percent_resize_validation(percent):
+    with pytest.raises(ValueError):
+        ResizeSpec(percent=percent)
+
+
+def test_percent_resize_conflicts_with_pixels():
+    with pytest.raises(ValueError):
+        ResizeSpec("fit", 100, 100, percent=50)

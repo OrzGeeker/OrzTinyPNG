@@ -27,43 +27,26 @@ RESIZE_METHODS = ("fit", "cover", "thumb", "scale")
 
 EPILOG = """\
 EXAMPLES
-  1. compress an image in place (the original file is replaced)
+  原地压缩一张图片 (原图会被替换)
+    $ tiny photo.jpg
 
-       $ tiny photo.jpg
+  写到别处; 目标目录会自动创建, 不需要结尾的斜杠
+    $ tiny photo.jpg -o small.jpg
+    $ tiny photos/ -o out
 
-  2. compress an image to another location
+  压缩后缩放到 1920x1080 以内, 或者缩到 50%
+    $ tiny photos/ -o out -r 1920x1080
+    $ tiny photo.jpg -r 50%
 
-       $ tiny photo.jpg -o compressed.jpg
+  先看会做什么, 不消耗额度
+    $ tiny photos/ -o out -d
 
-  3. compress all images of a directory into another directory
+  中断后继续, 已完成的文件会被跳过
+    $ tiny photos/ -o out --resume
 
-       $ tiny photos/ -o compressed/
-
-  4. compress everything in the current directory recursively, in place
-
-       $ tiny .
-
-  5. compress several paths at once, each image three times
-
-       $ tiny a.png b.jpg -n 3
-
-  6. compress and resize afterwards (TinyPNG resize operation)
-
-       $ tiny photos/ -o out/ --resize fit:1920x1080
-       $ tiny logo.png --resize scale:512
-
-  7. only show what would be done, without calling the API
-
-       $ tiny photos/ -o out/ --dry-run
-
-  8. continue an interrupted run
-
-       $ tiny photos/ -o out/ --resume
-
-  9. use your own API key (https://tinypng.com/developers)
-
-       $ tiny photo.jpg -k YOUR_API_KEY
-       $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
+  用自己的 API Key (https://tinypng.com/developers)
+    $ tiny photo.jpg -k YOUR_API_KEY
+    $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
 """
 
 
@@ -115,11 +98,13 @@ def is_directory_target(output: str) -> bool:
     return os.path.isdir(output) or output.endswith(PATH_SEPARATORS)
 
 
-def resolve_destination(src_path: str, output: Optional[str]) -> str:
+def resolve_destination(
+    src_path: str, output: Optional[str], force_directory: bool = False
+) -> str:
     """Where the compressed version of ``src_path`` has to be written."""
     if output is None:
         return src_path
-    if is_directory_target(output):
+    if force_directory or is_directory_target(output):
         return os.path.join(output, os.path.basename(src_path))
     return output
 
@@ -266,33 +251,57 @@ def _dimension(raw: str, label: str) -> int:
 
 
 def parse_resize(raw: str) -> ResizeSpec:
-    """Parse ``fit:800x600`` / ``cover:800x600`` / ``thumb:800x600`` / ``scale:800``."""
-    method, separator, spec = raw.partition(":")
-    method = method.strip().lower()
-    spec = spec.strip().lower()
-    if not separator or not spec:
-        raise argparse.ArgumentTypeError(
-            "格式应为 METHOD:尺寸, 例如 fit:800x600 或 scale:800"
-        )
+    """Parse ``1920x1080`` / ``50%`` / ``fit:…`` / ``cover:…`` / ``thumb:…`` / ``scale:…``.
+
+    A bare ``WxH`` means "scale down proportionally so it fits within WxH"
+    (the TinyPNG ``fit`` method), which is what most people want.
+    """
+    text = raw.strip().lower()
+    if not text:
+        raise argparse.ArgumentTypeError("缩放参数不能为空, 例如 1920x1080 或 50%")
+    if text.endswith("%"):
+        digits = text[:-1].strip()
+        try:
+            percent = int(digits)
+        except ValueError:
+            raise argparse.ArgumentTypeError("百分比必须是整数, 例如 50%")
+        if not 0 < percent <= 100:
+            raise argparse.ArgumentTypeError("百分比必须在 1-100 之间, 例如 50%")
+        return ResizeSpec(percent=percent)
+    method, separator, spec = text.partition(":")
+    if not separator:
+        return _parse_width_height("fit", text)
+    method = method.strip()
+    spec = spec.strip()
     if method not in RESIZE_METHODS:
         raise argparse.ArgumentTypeError(
-            "未知的缩放方式 {!r}, 可选: {}".format(method, "/".join(RESIZE_METHODS))
-        )
-    if method == "scale":
-        width_part, _, height_part = spec.partition("x")
-        if width_part and height_part:
-            raise argparse.ArgumentTypeError(
-                "scale 只能指定宽度或高度之一, 例如 scale:800 或 scale:x600"
+            "未知的缩放方式 {!r}, 可选: {}; 也可以直接写 1920x1080 或 50%".format(
+                method, "/".join(RESIZE_METHODS)
             )
-        if width_part:
-            return ResizeSpec(method, width=_dimension(width_part, "宽度"))
-        if height_part:
-            return ResizeSpec(method, height=_dimension(height_part, "高度"))
-        raise argparse.ArgumentTypeError("scale 需要宽度或高度, 例如 scale:800")
+        )
+    if not spec:
+        raise argparse.ArgumentTypeError(
+            "{} 缺少尺寸, 例如 {}:1920x1080".format(method, method)
+        )
+    if method != "scale":
+        return _parse_width_height(method, spec)
+    width_part, _, height_part = spec.partition("x")
+    if width_part and height_part:
+        raise argparse.ArgumentTypeError(
+            "scale 只能指定宽度或高度之一, 例如 scale:800 或 scale:x600"
+        )
+    if width_part:
+        return ResizeSpec(method, width=_dimension(width_part, "宽度"))
+    if height_part:
+        return ResizeSpec(method, height=_dimension(height_part, "高度"))
+    raise argparse.ArgumentTypeError("scale 需要宽度或高度, 例如 scale:800")
+
+
+def _parse_width_height(method: str, spec: str) -> ResizeSpec:
     width_part, separator, height_part = spec.partition("x")
     if not separator or not width_part or not height_part:
         raise argparse.ArgumentTypeError(
-            "{} 需要宽和高, 例如 {}:800x600".format(method, method)
+            "需要宽和高, 例如 1920x1080 (或 {}:1920x1080)".format(method)
         )
     try:
         return ResizeSpec(
@@ -317,64 +326,68 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="path",
         help="图片文件或目录, 目录会被递归处理",
     )
-    parser.add_argument(
+    common = parser.add_argument_group("常用选项")
+    common.add_argument(
         "-o",
         "--output",
         metavar="PATH",
-        help="压缩结果写到指定文件或目录; 不设置则原地覆盖原图",
+        help="写到指定文件或目录; 不设置则原地覆盖 (多张图片时自动当作目录)",
     )
-    parser.add_argument(
-        "-n",
-        "--number",
-        type=_positive_int,
-        metavar="N",
-        help="每张图片最多压缩 N 次; 不设置则重复压缩到体积不再变小 (每次消耗 1 次额度)",
-    )
-    parser.add_argument(
+    common.add_argument(
         "-r",
         "--resize",
         type=parse_resize,
-        metavar="METHOD:SPEC",
-        help="压缩后缩放: fit:宽x高 / cover:宽x高 / thumb:宽x高 / scale:宽|x高",
+        metavar="SPEC",
+        help="压缩后缩放: 1920x1080 (等比缩到框内) / 50%% / cover:1920x1080 / thumb:800x600 / scale:800",
     )
-    parser.add_argument(
-        "-j",
-        "--jobs",
-        type=_positive_int,
-        default=DEFAULT_JOBS,
-        metavar="N",
-        help="并发处理的图片数量 (默认 {})".format(DEFAULT_JOBS),
-    )
-    parser.add_argument(
-        "--retry",
-        type=_non_negative_int,
-        default=1,
-        metavar="N",
-        help="失败图片的重试次数 (默认 1)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="只列出将要处理的文件和目标路径, 不调用 API",
-    )
-    parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="跳过上次已成功处理的文件 (状态保存在 --state)",
-    )
-    parser.add_argument(
-        "--state",
-        metavar="PATH",
-        default=DEFAULT_STATE_FILE,
-        help="断点续压的状态文件 (默认 {})".format(DEFAULT_STATE_FILE),
-    )
-    parser.add_argument(
+    common.add_argument(
         "-k",
         "--app-key",
         "--app_key",
         dest="app_key",
         metavar="KEY",
-        help="TinyPNG API Key, 默认读取环境变量 TINIFY_API_KEY, 再回退到内置 Key",
+        help="API Key; 默认读 TINIFY_API_KEY, 再回退到内置 Key",
+    )
+
+    advanced = parser.add_argument_group("进阶选项")
+    advanced.add_argument(
+        "-n",
+        "--number",
+        type=_positive_int,
+        metavar="N",
+        help="最多压缩 N 轮 (默认重复压到体积不再变小, 每轮消耗 1 次额度)",
+    )
+    advanced.add_argument(
+        "-j",
+        "--jobs",
+        type=_positive_int,
+        default=DEFAULT_JOBS,
+        metavar="N",
+        help="并发图片数 (默认 {})".format(DEFAULT_JOBS),
+    )
+    advanced.add_argument(
+        "--retry",
+        type=_non_negative_int,
+        default=1,
+        metavar="N",
+        help="失败图片的重试轮数 (默认 1)",
+    )
+    advanced.add_argument(
+        "-d",
+        "--dry-run",
+        action="store_true",
+        help="只列出将要处理的文件, 不调用 API",
+    )
+    advanced.add_argument(
+        "--resume",
+        action="store_true",
+        help="跳过上次已完成的文件 (状态文件默认放在输出目录)",
+    )
+    advanced.add_argument(
+        "--state",
+        metavar="PATH",
+        default=None,
+        help="状态文件路径 (默认 <输出目录>/{})".format(DEFAULT_STATE_FILE),
     )
     parser.add_argument(
         "-V",
@@ -511,9 +524,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    excluded_dir = None
-    if args.output is not None and is_directory_target(args.output):
-        excluded_dir = os.path.abspath(args.output)
+    # `-o` is a directory when it exists as one, ends with a separator, or when
+    # more than one image is involved. No trailing slash is required.
+    directory_input = any(
+        os.path.isdir(path) for path in args.paths if os.path.exists(path)
+    )
+    output_is_dir = args.output is not None and (
+        is_directory_target(args.output)
+        or len(args.paths) > 1
+        or directory_input
+    )
+    if output_is_dir and os.path.isfile(args.output):
+        parser.error("-o/--output 是一个已存在的文件, 但这里需要目录")
+    excluded_dir = os.path.abspath(args.output) if output_is_dir else None
 
     targets: List[str] = []
     failures = 0
@@ -531,16 +554,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not targets:
         return 1 if failures else 0
 
-    if args.output is not None and len(targets) > 1 and not is_directory_target(args.output):
-        parser.error(
-            "多个输入图片时 -o/--output 必须是一个目录 (以 {} 结尾)".format(os.sep)
-        )
-
     tasks = [
         Task(
             index=index,
             src_path=src_path,
-            dst_path=resolve_destination(src_path, args.output),
+            dst_path=resolve_destination(src_path, args.output, output_is_dir),
             src_size=os.path.getsize(src_path),
         )
         for index, src_path in enumerate(targets, start=1)
@@ -551,7 +569,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     pending: List[Task] = []
     totals = Totals()
     if args.resume:
-        state = ResumeState(args.state)
+        state_path = args.state
+        if state_path is None:
+            state_path = (
+                os.path.join(excluded_dir, DEFAULT_STATE_FILE)
+                if excluded_dir
+                else DEFAULT_STATE_FILE
+            )
+        state = ResumeState(state_path)
     for task in tasks:
         if state is not None and state.already_done(task.src_path, task.dst_path):
             outcome = TaskOutcome(task=task, ok=True, skipped=True)

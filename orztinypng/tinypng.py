@@ -113,16 +113,27 @@ class Result:
 
 @dataclass(frozen=True)
 class ResizeSpec:
-    """Target size of the resize step applied after compression."""
+    """Target size of the resize step applied after compression.
+
+    Either a ``method`` with pixel dimensions, or ``percent`` (a share of the
+    already compressed size, which behaves like ``fit``).
+    """
 
     method: str = "fit"
     width: Optional[int] = None
     height: Optional[int] = None
+    percent: Optional[int] = None
 
     def __post_init__(self) -> None:
         self.validate()
 
     def validate(self) -> "ResizeSpec":
+        if self.percent is not None:
+            if self.method != "fit" or self.width is not None or self.height is not None:
+                raise ValueError("percent 不能与 method/width/height 同时使用")
+            if not 0 < self.percent <= 100:
+                raise ValueError("percent 必须是 1-100 之间的整数")
+            return self
         if self.method not in RESIZE_METHODS:
             raise ValueError(
                 "method 必须是 {} 之一".format("/".join(RESIZE_METHODS))
@@ -141,7 +152,19 @@ class ResizeSpec:
                 raise ValueError("缩放尺寸必须为正整数")
         return self
 
+    def resolved(self, width: int, height: int) -> "ResizeSpec":
+        """Concrete pixel spec for an image of ``width`` x ``height``."""
+        if self.percent is None:
+            return self
+        return ResizeSpec(
+            "fit",
+            max(1, int(round(width * self.percent / 100.0))),
+            max(1, int(round(height * self.percent / 100.0))),
+        )
+
     def __str__(self) -> str:
+        if self.percent is not None:
+            return "{}%".format(self.percent)
         if self.method == "scale":
             return "scale:{}".format(self.width or "x{}".format(self.height))
         return "{}:{}x{}".format(self.method, self.width, self.height)
@@ -236,8 +259,9 @@ class TinyPNG:
 
         data = best
         if resize is not None:
+            concrete = resize.resolved(result.output.width, result.output.height)
             data = self.resize(
-                result.output.url, resize.method, resize.width, resize.height
+                result.output.url, concrete.method, concrete.width, concrete.height
             )
         _write_atomically(dst_path, data)
         return result

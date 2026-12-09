@@ -114,6 +114,10 @@ def test_delta_desc(delta, expected):
 @pytest.mark.parametrize(
     "raw, expected",
     [
+        ("1920x1080", ResizeSpec("fit", 1920, 1080)),
+        ("800X600", ResizeSpec("fit", 800, 600)),
+        ("50%", ResizeSpec(percent=50)),
+        (" 100 % ", ResizeSpec(percent=100)),
         ("fit:800x600", ResizeSpec("fit", 800, 600)),
         ("COVER:10x20", ResizeSpec("cover", 10, 20)),
         ("thumb:1x2", ResizeSpec("thumb", 1, 2)),
@@ -129,6 +133,12 @@ def test_parse_resize_accepts(raw, expected):
     "raw",
     [
         "",
+        "1920",
+        "1920x",
+        "x1080",
+        "0%",
+        "150%",
+        "abc%",
         "fit",
         "fit:800",
         "fit:800x",
@@ -215,15 +225,39 @@ def test_multiple_paths(fake, image):
     assert names(fake) == ["a.png", "b.jpg"]
 
 
-def test_multiple_paths_require_directory_output(fake, image, tmp_path, capsys):
+def test_multiple_paths_create_the_output_directory(fake, image, tmp_path):
+    """No trailing separator is needed: >1 image means the target is a directory."""
     first = image("a.png")
     second = image("b.png")
+    out_dir = tmp_path / "out"
+
+    assert cli.main([str(first), str(second), "-o", str(out_dir), "-n", "1"]) == 0
+
+    assert (out_dir / "a.png").exists()
+    assert (out_dir / "b.png").exists()
+
+
+def test_directory_input_creates_the_output_directory(fake, image, tmp_path):
+    image("photos/a.png")
+    out_dir = tmp_path / "out"
+
+    assert cli.main([str(tmp_path / "photos"), "-o", str(out_dir), "-n", "1"]) == 0
+
+    assert (out_dir / "a.png").exists()
+
+
+def test_existing_file_output_is_rejected(fake, image, tmp_path, capsys):
+    first = image("a.png")
+    second = image("b.png")
+    existing = tmp_path / "single.png"
+    existing.write_bytes(b"keep me")
 
     with pytest.raises(SystemExit) as info:
-        cli.main([str(first), str(second), "-o", str(tmp_path / "single.png")])
+        cli.main([str(first), str(second), "-o", str(existing)])
 
     assert info.value.code == 2
-    assert "必须是一个目录" in capsys.readouterr().err
+    assert "已存在的文件" in capsys.readouterr().err
+    assert existing.read_bytes() == b"keep me"
 
 
 def test_directory_is_walked_recursively_and_filtered(fake, image, tmp_path):
@@ -522,3 +556,42 @@ def test_labels_keep_the_global_numbering_with_resume(fake, image, tmp_path, cap
     out = capsys.readouterr().out
     assert "[1/3] {} (跳过".format(first) in out
     assert "[3/3] {}".format(third) in out
+
+
+def test_resume_defaults_the_state_file_next_to_the_output(
+    fake, image, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    src = image(size=1000)
+    out_dir = tmp_path / "out"
+
+    assert cli.main([str(src), "-o", str(out_dir) + os.sep, "-n", "1", "--resume"]) == 0
+
+    assert (out_dir / cli.DEFAULT_STATE_FILE).is_file()
+
+
+def test_resume_defaults_the_state_file_in_the_cwd(fake, image, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    src = image(size=1000)
+
+    assert cli.main([str(src), "-n", "1", "--resume"]) == 0
+
+    assert (tmp_path / cli.DEFAULT_STATE_FILE).is_file()
+
+
+def test_dry_run_short_flag(fake, image, capsys):
+    src = image()
+
+    assert cli.main([str(src), "-d"]) == 0
+
+    assert fake.calls == []
+    assert "dry-run" in capsys.readouterr().out
+
+
+def test_percent_resize_prints_the_percentage(fake, image, capsys):
+    src = image(size=1000)
+
+    assert cli.main([str(src), "-r", "50%", "-n", "1"]) == 0
+
+    assert fake.calls[0]["resize"] == ResizeSpec(percent=50)
+    assert "[50%]" in capsys.readouterr().out

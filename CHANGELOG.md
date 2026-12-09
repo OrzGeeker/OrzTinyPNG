@@ -47,6 +47,12 @@ remain in the git history) and the `orztinypng` formula was dropped from the
   nor written, so a bigger file is never produced and one download per image is
   saved. `--number` is now a cap that also stops early when a pass stops
   helping, which avoids pointless API quota usage.
+- Simpler command line: `-r 1920x1080` (implicit `fit`) and `-r 50%` in
+  addition to the explicit `method:WxH` forms; `-o` creates a directory without
+  a trailing separator when several images or a directory are compressed;
+  `--resume` stores its state file in the output directory by default; `-d` is
+  a shorthand for `--dry-run`; `--help` groups the options as
+  "常用/进阶" and shows a short recipe block.
 - The destination is written through a temporary file and `os.replace`, keeping
   the permissions of the replaced file, so an interrupted download can never
   truncate the original image.
