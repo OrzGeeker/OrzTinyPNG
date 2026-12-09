@@ -6,6 +6,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # The build/dev floors have to stay installable on the oldest supported
+      # interpreter (3.9). setuptools>=83 and pytest>=9 already need 3.10, so
+      # major bumps only break the 3.9 CI job. Drop these ignores when the
+      # minimum Python version is raised.
+      - dependency-name: setuptools
+        update-types: ["version-update:semver-major"]
+      - dependency-name: pytest
+        update-types: ["version-update:semver-major"]
     groups:
       python-dependencies:
         patterns: ["*"]
