@@ -54,29 +54,21 @@ KEY_HELP = """\
 
 EPILOG = """\
 EXAMPLES
-  原地压缩一张图片 (原图会被替换)
+  原地压缩 (覆盖原图)
     $ tiny photo.jpg
 
-  写到别处; 目标目录会自动创建, 不需要结尾的斜杠
-    $ tiny photo.jpg -o small.jpg
-    $ tiny photos/ -o out
+  写到目录 (自动创建)
+    $ tiny photos -o out
 
-  压缩后缩放到 1920x1080 以内, 或者缩到 50%
-    $ tiny photos/ -o out -r 1920x1080
+  压缩后缩放
+    $ tiny photos -o out -r 1920x1080
     $ tiny photo.jpg -r 50%
 
-  先看会做什么, 不消耗额度
-    $ tiny photos/ -o out -d
+  只预览, 不消耗额度
+    $ tiny photos -o out -d
 
-  中断后继续, 已完成的文件会被跳过
-    $ tiny photos/ -o out --resume
-
-  首次使用: 先到 https://tinypng.com/developers 获取自己的 API Key
-    $ tiny --init          # 然后粘贴保存一次, 之后不用再传
-
-  也可以临时指定 (优先于配置)
-    $ tiny photo.jpg -k YOUR_API_KEY
-    $ TINIFY_API_KEY=YOUR_API_KEY tiny photo.jpg
+  首次使用: 先到 https://tinypng.com/developers 获取 Key
+    $ tiny --init
 """
 
 

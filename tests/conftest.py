@@ -1,13 +1,8 @@
 """Shared test setup.
 
-* Every test runs in its own directory, so relative paths (``--state``,
-  ``-o``) can never write into the checkout.
-* Any attempt to open a real socket fails loudly: the unit tests use HTTP
-  doubles, and a real API call spends the user's compression quota, so no test
-  may reach the network by accident.
-* The system keychain is disabled too: tests that need it install a fake
-  backend, so a test run can never read or modify the developer's keychain. Tests marked with ``@pytest.mark.network`` opt out
-  and are excluded from the default run (see ``addopts`` in pyproject.toml).
+Tests run in their own directory, with sockets and the real keychain blocked:
+a test must never spend API quota or touch the developer's credentials.
+Network tests are opt-in via ``@pytest.mark.network`` (see ``addopts``).
 """
 
 from __future__ import annotations

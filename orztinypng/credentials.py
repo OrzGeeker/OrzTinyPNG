@@ -1,21 +1,8 @@
 """API key storage and resolution.
 
-The package ships **no** API key: a key is either passed explicitly, taken from
-``TINIFY_API_KEY``, read from the OS keychain, or read from a per-user config
-file. ``tiny --init`` writes it once.
-
-Resolution order (first match wins):
-
-1. ``-k/--app-key`` on the command line
-2. ``TINIFY_API_KEY`` environment variable
-3. the system keychain (``keyring``: Keychain on macOS, Credential Manager on
-   Windows, Secret Service on Linux)
-4. the config file (``~/.config/orztinypng/config.ini`` by default, overridable
-   with ``--config PATH`` or ``ORZTINYPNG_CONFIG``)
-
-The keychain is preferred; the file is the fallback for machines without a
-keyring backend (headless servers, containers) and is written with mode
-``0600``. Keys are never printed by the tool.
+No key ships with the package. Resolution order: ``-k/--app-key``, then
+``TINIFY_API_KEY``, then the OS keychain, then a per-user config file written by
+``tiny --init`` (mode ``0600``, used when no keychain backend is available).
 """
 
 from __future__ import annotations

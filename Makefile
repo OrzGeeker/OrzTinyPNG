@@ -4,15 +4,15 @@ BIN := $(VENV)/bin
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env test build publish clean
+.PHONY: help env test test-live build publish clean
 
 help:
-	@echo "make env       - 创建 .venv 并安装开发依赖"
-	@echo "make test      - 运行单元测试 (不联网, 不消耗额度)"
-	@echo "make test-live - 用 TINIFY_API_KEY 跑真实 API 测试 (消耗额度)"
-	@echo "make build     - 构建 sdist/wheel 到 dist/"
-	@echo "make publish   - 构建并上传到 PyPI (需要 TWINE_* 凭据)"
-	@echo "make clean     - 清理构建产物"
+	@echo "make env       创建 .venv 并安装开发依赖"
+	@echo "make test      单元测试 (不联网, 不消耗额度)"
+	@echo "make test-live 真实 API 测试 (需要 TINIFY_API_KEY, 消耗额度)"
+	@echo "make build     构建 sdist/wheel 到 dist/"
+	@echo "make publish   构建并上传到 PyPI"
+	@echo "make clean     清理构建产物"
 
 $(BIN)/python:
 	$(PYTHON) -m venv $(VENV)
